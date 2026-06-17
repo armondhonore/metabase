@@ -73,6 +73,7 @@ export function useLoadQuestion({
   // Passed when navigating from `InteractiveDashboard` or `EditableDashboard`
   deserializedCard,
   initialSqlParameters,
+  initialVisualizationSettings,
   targetDashboardId,
   initialVisualization,
 }: UseLoadQuestionParams): LoadQuestionHookResult {
@@ -133,6 +134,7 @@ export function useLoadQuestion({
           questionId,
           token: tokenRef.current,
           initialSqlParameters,
+          initialVisualizationSettings,
           targetDashboardId,
         }),
       );
@@ -189,6 +191,7 @@ export function useLoadQuestion({
     deserializedCard,
     isGuestEmbed,
     sqlParameterKey,
+    JSON.stringify(initialVisualizationSettings),
     questionId,
     targetDashboardId,
     initialVisualization,
