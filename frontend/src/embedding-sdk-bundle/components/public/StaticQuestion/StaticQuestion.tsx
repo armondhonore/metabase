@@ -32,6 +32,7 @@ import {
 import { QuestionAlertsButton } from "embedding-sdk-bundle/components/public/notifications/QuestionAlertsButton";
 import { useMobileLayout } from "embedding-sdk-bundle/hooks/private/use-mobile-layout";
 import { useNormalizeGuestEmbedQuestionOrDashboardComponentProps } from "embedding-sdk-bundle/hooks/private/use-normalize-guest-embed-question-or-dashboard-component-props";
+import { resolveCardProp } from "embedding-sdk-bundle/lib/sdk-question/resolve-card-prop";
 import { useSdkSelector } from "embedding-sdk-bundle/store";
 import { getIsGuestEmbed } from "embedding-sdk-bundle/store/selectors";
 import type {
@@ -107,6 +108,7 @@ const StaticQuestionInner = (
   props: StaticQuestionInternalProps,
 ): JSX.Element | null => {
   const query = props.query;
+  const card = props.card;
 
   // Normalize props for Guest Embed usage (e.g. enforce withDownloads in OSS).
   const normalizedProps =
@@ -153,10 +155,12 @@ const StaticQuestionInner = (
         },
   );
 
-  const deserializedCard = useMemo(
-    () => (query ? deserializeCardFromQuery(query) : undefined),
-    [query],
-  );
+  const deserializedCard = useMemo(() => {
+    if (card != null) {
+      return resolveCardProp(card) ?? undefined;
+    }
+    return query ? deserializeCardFromQuery(query) : undefined;
+  }, [card, query]);
 
   const isGuestEmbed = useSdkSelector(getIsGuestEmbed);
 

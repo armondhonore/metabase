@@ -32,6 +32,7 @@ import {
   SdkQuestion,
   type SdkQuestionProps,
 } from "embedding-sdk-bundle/components/public/SdkQuestion/SdkQuestion";
+import { resolveCardProp } from "embedding-sdk-bundle/lib/sdk-question/resolve-card-prop";
 import type {
   SdkQuestionEntityInternalProps,
   SdkQuestionEntityPublicProps,
@@ -105,6 +106,7 @@ export type InteractiveQuestionComponents = {
 function InteractiveQuestionInner(props: InteractiveQuestionInternalProps) {
   const {
     query,
+    card,
     questionId,
     title,
     withDownloads,
@@ -136,10 +138,12 @@ function InteractiveQuestionInner(props: InteractiveQuestionInternalProps) {
         },
   );
 
-  const deserializedCard = useMemo(
-    () => (query ? deserializeCardFromQuery(query) : undefined),
-    [query],
-  );
+  const deserializedCard = useMemo(() => {
+    if (card != null) {
+      return resolveCardProp(card) ?? undefined;
+    }
+    return query ? deserializeCardFromQuery(query) : undefined;
+  }, [card, query]);
 
   return (
     <SdkQuestion
