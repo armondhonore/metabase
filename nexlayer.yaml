@@ -2,7 +2,7 @@ application:
   name: metabase
   pods:
   - name: app
-    image: metabase/metabase:latest
+    image: mirror.gcr.io/metabase/metabase:latest
     path: /
     servicePorts:
     - 3000
