@@ -3,6 +3,7 @@ import type { UniqueIdentifier } from "@dnd-kit/core";
 import { css } from "@emotion/react";
 // eslint-disable-next-line no-restricted-imports
 import styled from "@emotion/styled";
+import cx from "classnames";
 import type {
   ChangeEventHandler,
   HTMLAttributes,
@@ -21,8 +22,8 @@ import {
 } from "react";
 import { t } from "ttag";
 
-import { ControlledPopoverWithTrigger } from "metabase/common/components/PopoverWithTrigger/ControlledPopoverWithTrigger";
 import { useTranslateContent } from "metabase/i18n/hooks";
+import { ActionIcon, Icon, Popover } from "metabase/ui";
 
 import type { TabContextType } from "../Tab";
 import {
@@ -32,8 +33,8 @@ import {
   getTabPanelId,
 } from "../Tab";
 
+import S from "./TabButton.module.css";
 import {
-  MenuButton,
   TabButtonInput,
   TabButtonInputResizer,
   TabButtonInputWrapper,
@@ -156,36 +157,43 @@ const _TabButton = forwardRef(function TabButton(
         />
       </TabButtonInputWrapper>
       {showMenu && (
-        <ControlledPopoverWithTrigger
-          visible={isMenuOpen}
-          onOpen={() => setIsMenuOpen(true)}
-          onClose={() => setIsMenuOpen(false)}
-          renderTrigger={({ onClick }) => (
-            <MenuButton
-              icon="chevrondown"
-              iconSize={10}
-              isSelected={isSelected}
-              isOpen={isMenuOpen}
-              onClick={onClick}
+        <Popover
+          opened={isMenuOpen}
+          onChange={setIsMenuOpen}
+          position="bottom-start"
+          trapFocus
+        >
+          <Popover.Target>
+            <ActionIcon
+              variant="subtle"
+              size="xs"
+              className={cx(S.menuButton, {
+                [S.menuButtonOpen]: isMenuOpen && !disabled,
+              })}
+              onClick={() => setIsMenuOpen(true)}
               ref={menuButtonRef}
               disabled={disabled}
-            />
-          )}
-          popoverContent={({ closePopover }) => (
+            >
+              <Icon name="chevrondown" size={10} />
+            </ActionIcon>
+          </Popover.Target>
+          <Popover.Dropdown>
             <TabButtonMenu
               menuItems={menuItems}
               value={value}
-              closePopover={closePopover}
+              closePopover={() => setIsMenuOpen(false)}
             />
-          )}
-        />
+          </Popover.Dropdown>
+        </Popover>
       )}
     </TabButtonRoot>
   );
 });
 
-export interface RenameableTabButtonProps
-  extends Omit<TabButtonProps, "onRename" | "onFinishRenaming" | "isRenaming"> {
+export interface RenameableTabButtonProps extends Omit<
+  TabButtonProps,
+  "onRename" | "onFinishRenaming" | "isRenaming"
+> {
   onRename: (newLabel: string) => void;
   renameMenuLabel?: string;
   renameMenuIndex?: number;
@@ -195,7 +203,7 @@ export interface RenameableTabButtonProps
 
 // These styles need to be here instead of .styled to avoid circular dependency
 const getBorderStyle = () => css`
-  box-shadow: 0px 0px 2px 1px var(--mb-color-brand);
+  box-shadow: 0px 0px 2px 1px var(--mb-color-core-brand);
 `;
 export const RenameableTabButtonStyled = styled(_TabButton)<{
   isRenaming: boolean;

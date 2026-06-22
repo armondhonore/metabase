@@ -1,6 +1,7 @@
-import { trackSearchRequest } from "metabase/search/analytics";
+import { isTrackedSearchContext } from "metabase/common/search/analytics";
 import type { SearchRequest, SearchResponse } from "metabase-types/api";
 
+import { trackSearchRequest } from "./analytics";
 import { Api } from "./api";
 import { provideSearchItemListTags } from "./tags";
 import { handleQueryFulfilled } from "./utils/lifecycle";
@@ -16,7 +17,9 @@ export const searchApi = Api.injectEndpoints({
       providesTags: (response, error, { models }) =>
         provideSearchItemListTags(response?.data ?? [], models),
       onQueryStarted: (args, { queryFulfilled, requestId }) => {
-        if (args.context) {
+        // Only track searches with an actual text query. Query-less requests are filter/available-model
+        // lookups and internal existence probes, not searches the user performed.
+        if (isTrackedSearchContext(args.context) && args.q?.trim()) {
           const start = Date.now();
           return handleQueryFulfilled(queryFulfilled, (data) => {
             const duration = Date.now() - start;

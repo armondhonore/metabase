@@ -1,7 +1,7 @@
 // eslint-disable-next-line no-restricted-imports
 import styled from "@emotion/styled";
 
-import { color, isDark, lighten, tint } from "metabase/lib/colors";
+import { color, isDark, lighten, tint } from "metabase/ui/colors";
 
 import type { RadioColorScheme, RadioVariant } from "./types";
 
@@ -148,9 +148,9 @@ export const RadioLabelText = styled.span`
 const getSchemeColor = (colorScheme: RadioColorScheme): string => {
   switch (colorScheme) {
     case "default":
-      return color("brand");
+      return color("core-brand");
     case "accent7":
-      return color("filter");
+      return color("core-filter");
   }
 };
 

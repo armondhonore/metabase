@@ -23,17 +23,24 @@ export type TransformOwner = Pick<
   "id" | "email" | "first_name" | "last_name"
 >;
 
+export type TransformType = "native" | "python" | "mbql";
+
 export type Transform = {
   id: TransformId;
   name: string;
   description: string | null;
   source: TransformSource;
-  source_type: "native" | "python" | "mbql";
+  source_type: TransformType;
   target: TransformTarget;
   collection_id: CollectionId | null;
   created_at: string;
   updated_at: string;
   source_readable: boolean;
+  can_read?: boolean;
+  can_write?: boolean;
+  can_execute?: boolean;
+
+  source_database_id?: DatabaseId | null;
 
   // true when transform was deleted but still referenced by runs
   deleted?: boolean;
@@ -46,6 +53,14 @@ export type Transform = {
   owner_email?: string | null;
   owner?: TransformOwner | null;
 
+  last_checkpoint_value?: string | null;
+
+  // set by the job transforms endpoint on transforms pulled into the plan
+  // only as dependencies (not tagged for the job); `scheduled` says whether
+  // any active job's schedule covers them
+  dependency?: boolean;
+  scheduled?: boolean;
+
   // hydrated fields
   collection?: Collection | null;
   tag_ids?: TransformTagId[];
@@ -57,14 +72,32 @@ export type Transform = {
 export type SuggestedTransform = Partial<Pick<Transform, "id">> &
   Pick<Transform, "name" | "description" | "source" | "target">;
 
-export type PythonTransformTableAliases = Record<string, ConcreteTableId>;
+export type TaggedTransform = Transform & { type: "transform" };
+
+export type UnsavedTransform = {
+  type: "unsaved-transform";
+  id: TransformId;
+  name: string;
+  source: DraftTransformSource;
+  target: {
+    name: string;
+    schema: string | null;
+    type: TransformTargetType;
+  };
+};
+
+export type PythonTransformTableEntry = {
+  alias: string;
+  table_id: ConcreteTableId;
+  schema?: SchemaName | null;
+  database_id: DatabaseId;
+};
+
+export type PythonTransformTableAliases = PythonTransformTableEntry[];
 
 export type TransformSourceCheckpointStrategy = {
   type: "checkpoint";
-  // For native queries
-  "checkpoint-filter"?: string;
-  // For MBQL and Python queries
-  "checkpoint-filter-unique-key"?: string;
+  "checkpoint-filter-field-id": number;
 };
 
 export type SourceIncrementalStrategy = TransformSourceCheckpointStrategy;
@@ -132,6 +165,10 @@ export type TransformRun = {
   message: string | null;
   run_method: TransformRunMethod;
 
+  checkpoint_filter_field_id?: number | null;
+  checkpoint_lo_value?: string | null;
+  checkpoint_hi_value?: string | null;
+
   // hydrated fields
   transform?: Transform;
 };
@@ -156,9 +193,51 @@ export const TRANSFORM_RUN_SORT_COLUMNS = [
   "status",
   "run-method",
   "transform-tags",
+  "duration",
 ] as const;
 export type TransformRunSortColumn =
   (typeof TRANSFORM_RUN_SORT_COLUMNS)[number];
+
+export type TransformJobRunId = number;
+
+export const TRANSFORM_JOB_RUN_STATUSES = [
+  "started",
+  "succeeded",
+  "failed",
+  "timeout",
+] as const;
+export type TransformJobRunStatus = (typeof TRANSFORM_JOB_RUN_STATUSES)[number];
+
+export type TransformJobRun = {
+  id: TransformJobRunId;
+  job_id: TransformJobId;
+  status: TransformJobRunStatus;
+  run_method: TransformRunMethod;
+  start_time: string;
+  end_time: string | null;
+  message: string | null;
+  is_active: boolean | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export const TRANSFORM_JOB_RUN_SORT_COLUMNS = [
+  "start_time",
+  "end_time",
+] as const;
+export type TransformJobRunSortColumn =
+  (typeof TRANSFORM_JOB_RUN_SORT_COLUMNS)[number];
+
+// A transform run that made up a given job run. Superset of TransformRun so it
+// can be passed to the existing run-rendering components.
+export type TransformRunForJobRun = TransformRun & {
+  transform_id: TransformId | null;
+  job_run_id: TransformJobRunId | null;
+  transform_name?: string | null;
+  transform_entity_id?: string | null;
+  metered_as?: string | null;
+  user_id?: UserId | null;
+};
 
 export type TransformTag = {
   id: TransformTagId;
@@ -174,6 +253,7 @@ export type TransformJob = {
   description: string | null;
   schedule: string;
   ui_display_type: ScheduleDisplayType;
+  active: boolean;
   created_at: string;
   updated_at: string;
 
@@ -220,6 +300,7 @@ export type UpdateTransformJobRequest = {
   description?: string | null;
   schedule?: string;
   ui_display_type?: ScheduleDisplayType;
+  active?: boolean;
   tag_ids?: TransformTagId[];
 };
 
@@ -241,6 +322,7 @@ export type ListTransformsRequest = {
   "last-run-start-time"?: string;
   "last-run-statuses"?: TransformRunStatus[];
   "tag-ids"?: TransformTagId[];
+  "database-id"?: DatabaseId;
 };
 
 export type ListTransformJobsRequest = {
@@ -264,6 +346,24 @@ export type ListTransformRunsRequest = {
 export type ListTransformRunsResponse = {
   data: TransformRun[];
 } & PaginationResponse;
+
+export type ListTransformJobRunsRequest = {
+  jobId: TransformJobId;
+  status?: TransformJobRunStatus;
+  "run-method"?: TransformRunMethod;
+  "start-time"?: string;
+  "sort-column"?: TransformJobRunSortColumn;
+  "sort-direction"?: SortDirection;
+} & PaginationRequest;
+
+export type ListTransformJobRunsResponse = {
+  data: TransformJobRun[];
+} & PaginationResponse;
+
+export type ListJobRunTransformRunsRequest = {
+  jobId: TransformJobId;
+  runId: TransformJobRunId;
+};
 
 export type TestPythonTransformRequest = {
   code: string;
@@ -291,21 +391,6 @@ export type GetPythonLibraryRequest = {
 export type UpdatePythonLibraryRequest = {
   path: string;
   source: string;
-};
-
-export type ExtractColumnsFromQueryRequest = {
-  query: DatasetQuery;
-};
-
-export type ExtractColumnsFromQueryResponse = {
-  columns: string[];
-};
-
-export type CheckQueryComplexityRequest = string;
-
-export type QueryComplexity = {
-  is_simple: boolean;
-  reason: string;
 };
 
 export type InspectorFieldStats = {

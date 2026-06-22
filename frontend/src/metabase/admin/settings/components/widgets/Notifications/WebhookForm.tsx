@@ -13,8 +13,7 @@ import {
   FormSubmitButton,
   FormTextInput,
 } from "metabase/forms";
-import { getResponseErrorMessage } from "metabase/lib/errors";
-import { useSelector } from "metabase/lib/redux";
+import { useSelector } from "metabase/redux";
 import { getDocsUrl } from "metabase/selectors/settings";
 import {
   Alert,
@@ -28,6 +27,7 @@ import {
   Text,
   Title,
 } from "metabase/ui";
+import { getResponseErrorMessage } from "metabase/utils/errors";
 import {
   type NotificationAuthMethods,
   type NotificationAuthType,
@@ -133,10 +133,10 @@ const renderAuthSection = (type: string) => {
             label={t`Add to`}
             groupProps={{ mb: "1.5rem", mt: "0.5rem" }}
           >
-            <Chip value="header" variant="brand">
+            <Chip value="header" variant="filled">
               {t`Header`}
             </Chip>
-            <Chip value="query-param" variant="brand">
+            <Chip value="query-param" variant="filled">
               {t`Query param`}
             </Chip>
           </FormChipGroup>
@@ -311,16 +311,16 @@ export const WebhookForm = ({
               }
             }}
           >
-            <Chip value="none" variant="brand">
+            <Chip value="none" variant="filled">
               {t`None`}
             </Chip>
-            <Chip value="basic" variant="brand">
+            <Chip value="basic" variant="filled">
               {t`Basic`}
             </Chip>
-            <Chip value="bearer" variant="brand">
+            <Chip value="bearer" variant="filled">
               {t`Bearer`}
             </Chip>
-            <Chip value="api-key" variant="brand">
+            <Chip value="api-key" variant="filled">
               {t`API Key`}
             </Chip>
           </FormChipGroup>
@@ -347,7 +347,7 @@ export const WebhookForm = ({
               <FormSubmitButton
                 disabled={!dirty}
                 label={submitLabel}
-                variant="filled"
+                variant="brand"
               />
             </Group>
           </Flex>

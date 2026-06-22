@@ -2,17 +2,17 @@
 import styled from "@emotion/styled";
 
 import { Link } from "metabase/common/components/Link";
-import { alpha } from "metabase/lib/colors";
 import {
   breakpointMinLarge,
   breakpointMinSmall,
 } from "metabase/styled-components/theme";
+import { alpha } from "metabase/ui/colors";
 
 export const CardRoot = styled(Link)`
   display: flex;
   align-items: center;
   padding: 1rem;
-  border: 1px solid var(--mb-color-border);
+  border: 1px solid var(--mb-color-border-neutral);
   border-radius: 0.5rem;
   background-color: var(--mb-color-background-primary);
   box-shadow: 0 7px 20px var(--mb-color-shadow);

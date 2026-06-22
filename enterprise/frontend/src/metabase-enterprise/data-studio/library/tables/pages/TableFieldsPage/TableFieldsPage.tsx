@@ -6,7 +6,6 @@ import { ForwardRefLink } from "metabase/common/components/Link";
 import { LoadingAndErrorWrapper } from "metabase/common/components/LoadingAndErrorWrapper";
 import { PageContainer } from "metabase/data-studio/common/components/PageContainer/PageContainer";
 import { useLoadTableWithMetadata } from "metabase/data-studio/common/hooks/use-load-table-with-metadata";
-import * as Urls from "metabase/lib/urls";
 import {
   FieldEmptyState,
   FieldSection,
@@ -26,6 +25,7 @@ import {
   Stack,
   Text,
 } from "metabase/ui";
+import * as Urls from "metabase/urls";
 
 import { trackMetadataChange } from "../../analytics";
 import { TableHeader } from "../../components/TableHeader";
@@ -70,7 +70,7 @@ export function TableFieldsPage({ params }: TableFieldsPageProps) {
       <Flex
         className={S.body}
         flex={1}
-        style={{ borderTop: "1px solid var(--mb-color-border)" }}
+        style={{ borderTop: "1px solid var(--mb-color-border-neutral)" }}
       >
         <Stack className={S.column} flex="8 1 0" miw={320} maw={640} mih={0}>
           <TableSection

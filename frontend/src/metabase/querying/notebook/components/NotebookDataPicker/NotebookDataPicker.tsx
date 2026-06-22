@@ -14,17 +14,17 @@ import type {
   MiniPickerPickableItem,
 } from "metabase/common/components/Pickers/MiniPicker/types";
 import { isEmbedding } from "metabase/embedding/config";
-import { useDispatch, useSelector, useStore } from "metabase/lib/redux";
-import { checkNotNull } from "metabase/lib/types";
-import type { QueryEditorDatabasePickerItem } from "metabase/querying/editor/types";
 import { loadMetadataForTable } from "metabase/questions/actions";
+import { useDispatch, useSelector, useStore } from "metabase/redux";
 import { getMetadata } from "metabase/selectors/metadata";
 import { getIsTenantUser } from "metabase/selectors/user";
 import { Icon, TextInput } from "metabase/ui";
+import { checkNotNull } from "metabase/utils/types";
 import * as Lib from "metabase-lib";
 import { getQuestionVirtualTableId } from "metabase-lib/v1/metadata/utils/saved-questions";
 import type { TableId } from "metabase-types/api";
 
+import type { QueryEditorDatabasePickerItem } from "../../../editor/types";
 import {
   type NotebookContextType,
   useNotebookContext,
@@ -101,7 +101,7 @@ export function NotebookDataPicker({
     const canSelectTableColumns = table && isRaw && !isDisabled;
     return (
       <NotebookCellItem
-        color="brand"
+        color="core-brand"
         inactive={!table}
         right={canSelectTableColumns && columnPicker}
         containerStyle={{ padding: 0 }}
@@ -113,6 +113,7 @@ export function NotebookDataPicker({
           query={query}
           stageIndex={stageIndex}
           table={table}
+          title={title}
           placeholder={placeholder}
           canChangeDatabase={canChangeDatabase}
           isDisabled={isDisabled}
@@ -175,6 +176,7 @@ function ModernDataPicker({
   shouldShowLibrary,
 }: ModernDataPickerProps) {
   const context = useNotebookContext();
+  const getItemTooltip = context.dataPickerOptions?.getItemTooltip;
   const modelList = getModelFilterList(context, hasMetrics);
 
   const databaseId = Lib.databaseID(query) ?? undefined;
@@ -198,10 +200,10 @@ function ModernDataPicker({
       return Boolean(
         // @ts-expect-error - Please fix 🥺
         shouldDisableBasedOnDb({ ...item, database_id: dbId }) ||
-          shouldDisableItem?.(item as OmniPickerItem) ||
-          (isObjectWithModel(item) &&
-            item.model === "database" &&
-            shouldDisableDatabase?.(item as QueryEditorDatabasePickerItem)),
+        shouldDisableItem?.(item as OmniPickerItem) ||
+        (isObjectWithModel(item) &&
+          item.model === "database" &&
+          shouldDisableDatabase?.(item as QueryEditorDatabasePickerItem)),
       );
     };
   }, [databaseId, canChangeDatabase, shouldDisableItem, shouldDisableDatabase]);
@@ -257,11 +259,12 @@ function ModernDataPicker({
           shouldDisableItem={(i) => {
             return Boolean(
               shouldDisableItem?.(i) ||
-                ("model" in i &&
-                  i.model === "database" &&
-                  shouldDisableDatabase?.(i)),
+              ("model" in i &&
+                i.model === "database" &&
+                shouldDisableDatabase?.(i)),
             );
           }}
+          options={getItemTooltip ? { getItemTooltip } : undefined}
           // searchQuery={dataSourceSearchQuery} ?
         />
       )}

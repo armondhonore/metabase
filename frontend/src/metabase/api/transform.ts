@@ -1,17 +1,13 @@
-import { isResourceNotFoundError } from "metabase/lib/errors";
+import { isResourceNotFoundError } from "metabase/utils/errors";
 import type {
-  CheckQueryComplexityRequest,
   CreateTransformRequest,
   Dataset,
-  ExtractColumnsFromQueryRequest,
-  ExtractColumnsFromQueryResponse,
   GetInspectorLensRequest,
   InspectorDiscoveryResponse,
   InspectorLens,
   ListTransformRunsRequest,
   ListTransformRunsResponse,
   ListTransformsRequest,
-  QueryComplexity,
   RunInspectorQueryRequest,
   RunTransformResponse,
   Transform,
@@ -70,6 +66,7 @@ export const transformApi = Api.injectEndpoints({
         invalidateTags(error, [
           idTag("transform", id),
           tag("table"),
+          listTag("table-remapping"),
           listTag("transform-run"),
         ]),
       onQueryStarted: async (id, { dispatch, queryFulfilled }) => {
@@ -202,25 +199,13 @@ export const transformApi = Api.injectEndpoints({
       invalidatesTags: (_, error) =>
         invalidateTags(error, [listTag("transform"), listTag("table")]),
     }),
-    extractColumnsFromQuery: builder.mutation<
-      ExtractColumnsFromQueryResponse,
-      ExtractColumnsFromQueryRequest
-    >({
-      query: (body) => ({
+    resetCheckpoint: builder.mutation<void, TransformId>({
+      query: (id) => ({
         method: "POST",
-        url: "/api/transform/extract-columns",
-        body,
+        url: `/api/transform/${id}/reset-checkpoint`,
       }),
-    }),
-    checkQueryComplexity: builder.query<
-      QueryComplexity,
-      CheckQueryComplexityRequest
-    >({
-      query: (queryString) => ({
-        method: "POST",
-        url: "/api/transform/is-simple-query",
-        body: { query: queryString },
-      }),
+      invalidatesTags: (_, error, id) =>
+        invalidateTags(error, [idTag("transform", id)]),
     }),
     getInspectorDiscovery: builder.query<
       InspectorDiscoveryResponse,
@@ -228,14 +213,14 @@ export const transformApi = Api.injectEndpoints({
     >({
       query: (id) => ({
         method: "GET",
-        url: `/api/transform/${id}/inspect`,
+        url: `/api/ee/transforms/${id}/inspect`,
       }),
       providesTags: (_, _error, id) => [idTag("transform", id)],
     }),
     getInspectorLens: builder.query<InspectorLens, GetInspectorLensRequest>({
       query: ({ transformId, lensId, lensParams }) => ({
         method: "GET",
-        url: `/api/transform/${transformId}/inspect/${lensId}`,
+        url: `/api/ee/transforms/${transformId}/inspect/${lensId}`,
         params: lensParams,
       }),
       providesTags: provideInspectorLensTags,
@@ -243,7 +228,7 @@ export const transformApi = Api.injectEndpoints({
     runInspectorQuery: builder.query<Dataset, RunInspectorQueryRequest>({
       query: ({ transformId, lensId, query, lensParams }) => ({
         method: "POST",
-        url: `/api/transform/${transformId}/inspect/${lensId}/query`,
+        url: `/api/ee/transforms/${transformId}/inspect/${lensId}/query`,
         body: { query, lens_params: lensParams },
       }),
     }),
@@ -264,7 +249,6 @@ export const {
   useUpdateTransformMutation,
   useDeleteTransformMutation,
   useDeleteTransformTargetMutation,
-  useExtractColumnsFromQueryMutation,
-  useLazyCheckQueryComplexityQuery,
+  useResetCheckpointMutation,
   useRunInspectorQueryQuery,
 } = transformApi;

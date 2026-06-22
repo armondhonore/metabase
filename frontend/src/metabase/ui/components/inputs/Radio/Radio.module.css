@@ -20,12 +20,15 @@
 }
 
 .radio {
-  cursor: pointer;
   border-color: var(--mb-color-text-tertiary);
 
+  &:not(:disabled) {
+    cursor: pointer;
+  }
+
   &:checked {
-    border-color: var(--mb-color-brand);
-    background-color: var(--mb-color-brand);
+    border-color: var(--mb-color-core-brand);
+    background-color: var(--mb-color-core-brand);
   }
 
   &:disabled {

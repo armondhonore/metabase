@@ -1,5 +1,5 @@
 import "leaflet/dist/leaflet.css";
-import type { Feature } from "geojson";
+import type { Feature, FeatureCollection } from "geojson";
 import L from "leaflet";
 
 import CS from "metabase/css/core/index.css";
@@ -24,23 +24,24 @@ interface LeafletChoroplethProps {
   onRenderError?: (error?: unknown) => void;
 }
 
+function isFeatureCollection(value: GeoJSONData): value is FeatureCollection {
+  return value.type === "FeatureCollection";
+}
+
 export const LeafletChoropleth = ({
   series = [],
   geoJson,
   minimalBounds = geoJson
     ? computeMinimalBounds(
-        "features" in geoJson && Array.isArray(geoJson.features)
-          ? geoJson.features
-          : [geoJson],
+        isFeatureCollection(geoJson) ? geoJson.features : [geoJson],
       )
     : undefined,
-  getColor = () => color("brand"),
+  getColor = () => color("core-brand"),
   onHoverFeature = () => {},
   onClickFeature = () => {},
   onRenderError = () => {},
 }: LeafletChoroplethProps) => (
   <CardRenderer
-    card={{ display: "map" }}
     series={series}
     className={CS.spread}
     renderer={(element: HTMLElement) => {
@@ -68,7 +69,7 @@ export const LeafletChoropleth = ({
       });
 
       const style = (feature?: Feature): L.PathOptions => ({
-        fillColor: feature ? getColor(feature) : color("brand"),
+        fillColor: feature ? getColor(feature) : color("core-brand"),
         weight: 1,
         opacity: 1,
         color: "white",

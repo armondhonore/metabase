@@ -10,8 +10,8 @@ import {
   inputPadding,
   inputTypography,
 } from "metabase/common/style/input";
-import type { ColorName } from "metabase/lib/colors/types";
 import { monospaceFontFamily } from "metabase/styled-components/theme";
+import type { ColorName } from "metabase/ui/colors/types";
 import { color } from "metabase/ui/utils/colors";
 
 import type { InputSize } from "../../style/types";
@@ -61,7 +61,7 @@ export const InputField = styled.input<InputProps>`
   ${(props) => inputTypography(props.fieldSize)}
   font-family: inherit;
   color: var(--mb-color-text-primary);
-  border: 1px solid var(--mb-color-border);
+  border: 1px solid var(--mb-color-border-neutral);
   border-radius: var(--mantine-spacing-sm);
   background-color: ${(props) =>
     props.readOnly

@@ -2,9 +2,9 @@
 import styled from "@emotion/styled";
 
 import { MetabotLogo } from "metabase/common/components/MetabotLogo";
-import { alpha } from "metabase/lib/colors";
 import { breakpointMinSmall } from "metabase/styled-components/theme";
 import { Icon } from "metabase/ui";
+import { alpha } from "metabase/ui/colors";
 
 export const StyledMetabotLogo = styled(MetabotLogo)`
   height: 4rem;
@@ -60,6 +60,6 @@ export const LayoutCard = styled.div`
 export const CheckmarkIcon = styled(Icon)`
   border-radius: 100%;
   padding: 1rem;
-  color: var(--mb-color-brand);
-  background: ${() => alpha("brand", 0.3)};
+  color: var(--mb-color-core-brand);
+  background: ${() => alpha("core-brand", 0.3)};
 `;

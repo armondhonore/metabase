@@ -68,7 +68,7 @@ describe("scenarios > dashboard > subscriptions", () => {
       cy.findByRole("link", { name: /configure Slack/i }).should(
         "have.attr",
         "href",
-        "/admin/settings/notifications",
+        "/admin/settings/slack",
       );
     });
   });
@@ -78,25 +78,49 @@ describe("scenarios > dashboard > subscriptions", () => {
       H.setupSMTP();
     });
 
+    it("renders an object detail as a label/value table in a subscription email", () => {
+      const questionDetails = {
+        name: "Object detail static-viz smoke",
+        native: {
+          query: "SELECT 'Hammer' AS product, 19 AS price, NULL AS discount",
+        },
+        display: "object",
+      };
+
+      H.createNativeQuestionAndDashboard({ questionDetails }).then(
+        ({ dashboardId }) => {
+          H.visitDashboard(dashboardId);
+        },
+      );
+
+      H.openAndAddEmailsToSubscriptions([
+        `${admin.first_name} ${admin.last_name}`,
+      ]);
+
+      H.sendEmailAndAssert(({ html }) => {
+        expect(html).not.to.include(
+          "An error occurred while displaying this card.",
+        );
+        expect(html).to.include("Hammer");
+        // "Empty" (the null column) is unique to the :object renderer — a table fallback leaves it blank.
+        expect(html).to.include("Empty");
+      });
+    });
+
     describe("with no existing subscriptions", () => {
       it("should not enable subscriptions without the recipient (metabase#17657)", () => {
         openDashboardSubscriptions();
 
-        // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-        cy.findByText("Email it").click();
+        H.sidebar().findByText("Email it").click();
 
         // Make sure no recipients have been assigned
         cy.findByPlaceholderText("Enter user names or email addresses");
 
         // Change the schedule to "Monthly"
-        // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-        cy.findByText("Hourly").click();
-        // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-        cy.findByText("Monthly").click();
+        cy.findByDisplayValue("Hourly").click();
+        H.popover().findByText("Monthly").click();
 
-        H.sidebar().within(() => {
-          cy.button("Done").should("be.disabled");
-        });
+        H.sidebar().button("Done").should("be.disabled");
       });
 
       it("should allow creation of a new email subscription", () => {
@@ -113,7 +137,7 @@ describe("scenarios > dashboard > subscriptions", () => {
         cy.findByPlaceholderText("Enter user names or email addresses").click();
         H.popover().should("be.visible").and("contain", `${admin.first_name}`);
         cy.realPress("Escape");
-        H.popover({ skipVisibilityCheck: true }).should("not.exist");
+        H.popover({ skipVisibilityCheck: true }).should("not.be.visible");
         cy.findByPlaceholderText("Enter user names or email addresses").should(
           "not.have.value",
         );
@@ -329,6 +353,29 @@ describe("scenarios > dashboard > subscriptions", () => {
         });
     });
 
+    it("should localize schedule type in the delete-confirmation modal", () => {
+      createEmailSubscription();
+      H.sidebar().findByText("Emailed hourly").should("be.visible");
+
+      cy.request("GET", "/api/user/current").then(({ body: user }) => {
+        cy.request("PUT", `/api/user/${user.id}`, { locale: "en-ZZ" });
+      });
+      cy.reload();
+
+      H.dashboardHeader()
+        .findByLabelText("[zz] Move, trash, and more…")
+        .click();
+      H.popover().findByText("[zz] Subscriptions").click();
+      H.sidebar()
+        .findByText(/\[zz\] hourly/)
+        .click();
+      H.sidebar().findByText("[zz] Delete this subscription").click();
+
+      cy.findByTestId("delete-confirmation-modal-pulse")
+        .findByText("[zz] hourly")
+        .should("be.visible");
+    });
+
     it("should send only attachments without email content when 'Send only attachments' is enabled", () => {
       assignRecipient();
 
@@ -354,21 +401,20 @@ describe("scenarios > dashboard > subscriptions", () => {
 
     it("should not display 'null' day of the week (metabase#14405)", () => {
       assignRecipient();
-      // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-      cy.findByText("To:").click();
-      cy.findAllByTestId("select-button").contains("Hourly").click();
-      // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-      cy.findByText("Monthly").click();
-      cy.findAllByTestId("select-button").contains("First").click();
-      // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-      cy.findByText("15th (Midpoint)").click();
-      cy.findAllByTestId("select-button").contains("15th (Midpoint)").click();
-      // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-      cy.findByText("First").click();
+      H.sidebar().findByText("To:").click();
+
+      cy.findByDisplayValue("Hourly").click();
+      H.popover().findByText("Monthly").click();
+
+      cy.findByDisplayValue("First").click();
+      H.popover().findByText("15th (Midpoint)").click();
+
+      cy.findByDisplayValue("15th (Midpoint)").click();
+      H.popover().findByText("First").click();
+
       clickButton("Done");
       // Implicit assertion (word mustn't contain string "null")
-      // eslint-disable-next-line metabase/no-unscoped-text-selectors -- deprecated usage
-      cy.findByText(/^Emailed monthly on the first (?!null)/);
+      H.sidebar().findByText(/^Emailed monthly on the first (?!null)/);
     });
 
     it("should work when using dashboard default filter value on native query with required parameter (metabase#15705)", () => {
@@ -481,6 +527,40 @@ describe("scenarios > dashboard > subscriptions", () => {
         expect(email.html).to.include(questionDetails.name);
       });
     });
+
+    it("renders a region (choropleth) map as an image in a subscription email", () => {
+      const questionDetails = {
+        name: "Region map static-viz smoke",
+        native: {
+          query:
+            "SELECT 'CA' AS state, 99999 AS metric " +
+            "UNION ALL SELECT 'NY' AS state, 11111 AS metric",
+        },
+        display: "map",
+        visualization_settings: {
+          "map.type": "region",
+          "map.region": "us_states",
+          "map.dimension": "STATE",
+          "map.metric": "METRIC",
+        },
+      };
+
+      H.createNativeQuestionAndDashboard({ questionDetails }).then(
+        ({ dashboardId }) => {
+          assignRecipient({ dashboard_id: dashboardId });
+        },
+      );
+
+      H.sendEmailAndAssert(({ html }) => {
+        expect(html).not.to.include(
+          "An error occurred while displaying this card.",
+        );
+        // The map rasterizes to a PNG <img>; a table fallback would instead leak these values as text.
+        expect(html).to.include("<img");
+        expect(html).not.to.include("99999");
+        expect(html).not.to.include("11111");
+      });
+    });
   });
 
   describe("with Slack set up", () => {
@@ -519,6 +599,28 @@ describe("scenarios > dashboard > subscriptions", () => {
       H.visitDashboard(ORDERS_DASHBOARD_ID);
       H.openDashboardMenu();
       H.popover().findByText("Subscriptions").should("be.visible");
+    });
+
+    it("should persist the immutable Slack channel_id alongside the channel name", () => {
+      cy.intercept("POST", "/api/pulse").as("createPulse");
+
+      openSlackCreationForm();
+
+      cy.findByPlaceholderText("Pick a user or channel...").click();
+      H.popover().findByText("#work").click();
+
+      H.sidebar().findByRole("button", { name: "Done" }).click();
+
+      cy.wait("@createPulse").then(({ request: { body } }) => {
+        // The mocked channel `#work` has id `C001` in e2e-slack-helpers.js.
+        // Storing the immutable channel_id at save time is what makes the
+        // subscription survive future channel renames in Slack.
+        const slackChannel = body.channels.find(
+          (c) => c.channel_type === "slack",
+        );
+        expect(slackChannel.details.channel).to.eq("#work");
+        expect(slackChannel.details.channel_id).to.eq("C001");
+      });
     });
   });
 

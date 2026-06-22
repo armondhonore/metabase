@@ -1,16 +1,15 @@
 import dayjs from "dayjs";
 import { t } from "ttag";
-import _ from "underscore";
 
-import { formatValue } from "metabase/lib/formatting";
-import { formatDateTimeRangeWithUnit } from "metabase/lib/formatting/date";
-import type { OptionsType } from "metabase/lib/formatting/types";
-import { isEmpty } from "metabase/lib/validate";
+import type { ColorGetter } from "metabase/ui/colors/types";
+import type { OptionsType } from "metabase/utils/formatting/types";
+import { isNumber } from "metabase/utils/types";
+import { isEmpty } from "metabase/utils/validate";
+import { formatValue } from "metabase/visualizations/lib/formatting";
+import { formatDateTimeRangeWithUnit } from "metabase/visualizations/lib/formatting/date";
 import { computeChange } from "metabase/visualizations/lib/numeric";
-import type {
-  ColorGetter,
-  ColumnSettings,
-} from "metabase/visualizations/types";
+import { findPreviousNonEmptyRowIndex } from "metabase/visualizations/lib/trend-helpers";
+import type { ColumnSettings } from "metabase/visualizations/types";
 import { COMPARISON_TYPES } from "metabase/visualizations/visualizations/SmartScalar/constants";
 import {
   formatChange,
@@ -156,9 +155,10 @@ function buildComparisonObject({
       series,
     }) || {};
 
-  const percentChange = !isEmpty(comparisonValue)
-    ? computeChange(comparisonValue, value)
-    : undefined;
+  const percentChange =
+    isNumber(comparisonValue) && isNumber(value)
+      ? computeChange(comparisonValue, value)
+      : undefined;
 
   const {
     changeType,
@@ -272,12 +272,12 @@ function getCurrentMetricData({
   }
 
   // get latest value and date
-  const latestRowIndex = _.findLastIndex(rows, (row) => {
-    const date = row[dimensionColIndex];
-    const value = row[metricColIndex];
-
-    return !isEmpty(value) && !isEmpty(date);
-  });
+  const latestRowIndex = findPreviousNonEmptyRowIndex(
+    rows,
+    dimensionColIndex,
+    metricColIndex,
+    rows.length,
+  );
   if (latestRowIndex === -1) {
     throw Error("No rows contain a valid value.");
   }
@@ -291,16 +291,32 @@ function getCurrentMetricData({
   );
   const dateUnit = metricInsight?.unit;
   const dateColumn = cols[dimensionColIndex];
-  const dateColumnWithUnit = { ...dateColumn };
-  dateColumnWithUnit.unit ??= dateUnit;
-  const dateColumnSettings = settings?.column?.(dateColumnWithUnit) ?? {};
 
   const question = new Question(card);
+  const isNative = question.isNative();
+
+  const dateColumnWithUnit = { ...dateColumn };
+  if (!isNative) {
+    dateColumnWithUnit.unit ??= dateUnit;
+  }
+  const dateColumnSettings = settings?.column?.(dateColumnWithUnit) ?? {};
+
+  const { date_granularity } = dateColumnSettings;
+  const displayUnit = isAbsoluteDateTimeUnit(date_granularity)
+    ? date_granularity
+    : undefined;
+  const displaySettings = displayUnit
+    ? { ...dateColumnSettings, time_enabled: null }
+    : dateColumnSettings;
+  if (displayUnit) {
+    dateColumnWithUnit.unit = displayUnit;
+  }
+
   const dateUnitSettings: DateUnitSettings = {
     dateColumn: dateColumnWithUnit,
-    dateColumnSettings,
-    dateUnit,
-    queryType: question.isNative() ? "native" : "query",
+    dateColumnSettings: displaySettings,
+    dateUnit: displayUnit ?? dateUnit,
+    queryType: isNative ? "native" : "query",
   };
 
   const formatOptions = {
@@ -430,16 +446,12 @@ function computeComparisonPreviousValue({
   nextDate: string | undefined;
   dateUnitSettings: DateUnitSettings;
 }) {
-  const previousRowIndex = _.findLastIndex(rows, (row, i) => {
-    if (i >= nextValueRowIndex) {
-      return false;
-    }
-
-    const date = row[dimensionColIndex];
-    const value = row[metricColIndex];
-
-    return !isEmpty(value) && !isEmpty(date);
-  });
+  const previousRowIndex = findPreviousNonEmptyRowIndex(
+    rows,
+    dimensionColIndex,
+    metricColIndex,
+    nextValueRowIndex,
+  );
 
   // if no row exists with non-null date and non-null value
   if (previousRowIndex === -1) {

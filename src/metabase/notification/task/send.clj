@@ -10,6 +10,7 @@
    [metabase.query-processor.timezone :as qp.timezone]
    [metabase.task-history.core :as task-history]
    [metabase.task.core :as task]
+   [metabase.tracing.core :as tracing]
    [metabase.util.log :as log]
    [toucan2.core :as t2])
   (:import
@@ -49,7 +50,7 @@
     (cron/schedule
      (cron/cron-schedule cron-schedule)
      (cron/in-time-zone (TimeZone/getTimeZone ^String (send-notification-timezone)))
-      ;; We want to fire the trigger once even if the previous triggers  missed
+     ;; We want to fire the trigger once even if the previous triggers  missed
      (cron/with-misfire-handling-instruction-fire-and-proceed)))
    ;; higher than sync
    (triggers/with-priority 6)))
@@ -63,7 +64,7 @@
   [{:keys [id type cron_schedule] :as notification-subscription}]
   (let [existing-trigger (first (task/existing-triggers send-notification-job-key (send-notification-trigger-key id)))]
     (cond
-     ;; delete trigger if type changes
+      ;; delete trigger if type changes
       (and
        (not= type :notification-subscription/cron)
        existing-trigger)
@@ -71,11 +72,11 @@
         (log/infof "Deleting trigger for subscription %d because of type changes" id)
         (task/delete-trigger! (-> existing-trigger :key triggers/key)))
 
-     ;; do nothing if type is not cron
+      ;; do nothing if type is not cron
       (not= type :notification-subscription/cron)
       nil
 
-     ;; create new if there is no existing trigger
+      ;; create new if there is no existing trigger
       (not existing-trigger)
       (do
         (log/infof "Creating new trigger for subscription %d with schedule %s" id cron_schedule)
@@ -104,22 +105,23 @@
         notification    (t2/select-one :model/Notification notification-id)]
     (log/with-context {:subscription-id subscription-id
                        :notification-id notification-id}
-
       (cond
         (:active notification)
-        (task-history/with-task-run (some-> (notification.send/notification->task-run-info notification) (assoc :auto-complete false))
-          (try
-            (log/info "Submitting to the notification queue")
-            (task-history/with-task-history {:task         "notification-trigger"
-                                             :task_details {:trigger_type                 :notification-subscription/cron
-                                                            :notification_subscription_id subscription-id
-                                                            :cron_schedule                (:cron_schedule subscription)
-                                                            :notification_ids             [notification-id]}}
-              (notification.send/send-notification! (assoc notification :triggering_subscription subscription)))
-            (log/info "Submitted to the notification queue")
-            (catch Exception e
-              (log/error e "Failed to submit to the notification queue")
-              (throw e))))
+        (tracing/with-span :tasks "task.notification.send" {:notification/subscription-id subscription-id
+                                                            :notification/id              notification-id}
+          (task-history/with-task-run (some-> (notification.send/notification->task-run-info notification) (assoc :auto-complete false))
+            (try
+              (log/info "Submitting to the notification queue")
+              (task-history/with-task-history {:task         "notification-trigger"
+                                               :task_details {:trigger_type                 :notification-subscription/cron
+                                                              :notification_subscription_id subscription-id
+                                                              :cron_schedule                (:cron_schedule subscription)
+                                                              :notification_ids             [notification-id]}}
+                (notification.send/send-notification! (assoc notification :triggering_subscription subscription)))
+              (log/info "Submitted to the notification queue")
+              (catch Exception e
+                (log/error e "Failed to submit to the notification queue")
+                (throw e)))))
 
         (nil? notification)
         (do

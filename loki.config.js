@@ -15,10 +15,13 @@ module.exports = {
     "^Components/overlays/Tooltip",
     "^Components/Documents",
     "^Components/Feedback/Alert",
+    "^Components/Ask Before Using/Chip Overview",
+    "^Components/Data display/KeyboardShortcut Overview",
     "^Components/Table",
     "^App/Palette",
     "^EmbeddingSDK/SdkQuestion/ChartTypeDropdownInner",
     "^viz/GridMapPdfExport",
+    "ParameterValueWidget",
   ].join("|"),
   configurations: {
     "chrome.laptop": {

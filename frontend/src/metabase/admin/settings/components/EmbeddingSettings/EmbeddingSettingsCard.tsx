@@ -1,16 +1,8 @@
 import type { PropsWithChildren } from "react";
 
 import { ExternalLink } from "metabase/common/components/ExternalLink";
-import {
-  Alert,
-  Box,
-  Flex,
-  Group,
-  Icon,
-  type IconName,
-  Stack,
-  Text,
-} from "metabase/ui";
+import { Alert, Box, Flex, Group, Icon, Stack, Text } from "metabase/ui";
+import type { IconName } from "metabase-types/api";
 
 import S from "./EmbeddingSettings.module.css";
 import { type EmbeddingSettingKey, EmbeddingToggle } from "./EmbeddingToggle";
@@ -70,7 +62,7 @@ export function EmbeddingSettingsCard({
             data-testid="sdk-settings-alert-info"
             mt="md"
             bg="background-secondary"
-            bd="1px solid var(--mb-color-border)"
+            bd="1px solid var(--mb-color-border-neutral)"
           >
             <Flex gap="sm">
               <Box>

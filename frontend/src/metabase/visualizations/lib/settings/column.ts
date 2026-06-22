@@ -9,16 +9,18 @@ import {
   getCurrencyNarrowSymbol,
   getCurrencyStyleOptions,
   getCurrencySymbol,
-  getDateFormatFromStyle,
-  getDateStyleOptionsForUnit,
-  getTimeStyleOptions,
   numberFormatterForOptions,
-} from "metabase/lib/formatting";
-import { hasHour } from "metabase/lib/formatting/datetime-utils";
-import MetabaseSettings from "metabase/lib/settings";
+} from "metabase/utils/formatting";
+import { hasHour } from "metabase/utils/formatting/datetime-utils";
+import MetabaseSettings from "metabase/utils/settings";
 import { getVisualizationRaw } from "metabase/visualizations";
 import { ChartNestedSettingColumns } from "metabase/visualizations/components/settings/ChartNestedSettingColumns";
 import { ChartSettingTableColumns } from "metabase/visualizations/components/settings/ChartSettingTableColumns";
+import {
+  getDateFormatFromStyle,
+  getDateStyleOptionsForUnit,
+  getTimeStyleOptions,
+} from "metabase/visualizations/lib/formatting";
 import { getDeduplicatedTableColumnSettings } from "metabase/visualizations/lib/settings/utils";
 import {
   getDefaultCurrency,
@@ -68,18 +70,17 @@ const DEFAULT_GET_COLUMNS: GetColumnsFn = (series, _vizSettings) =>
 
 export interface ColumnSettingsOptions {
   getColumns?: GetColumnsFn;
-  hidden?: boolean;
-  section?: string;
+  getHidden?: (series: Series, settings: VisualizationSettings) => boolean;
+  getSection?: () => string;
   readDependencies?: string[];
 }
 
 export function columnSettings({
   getColumns = DEFAULT_GET_COLUMNS,
-  hidden,
   ...def
 }: ColumnSettingsOptions = {}) {
   return nestedSettings<"column_settings", DatasetColumn>("column_settings", {
-    section: t`Formatting`,
+    getSection: () => t`Formatting`,
     objectName: "column",
     getObjects: getColumns,
     getObjectKey: getColumnKey,
@@ -88,7 +89,6 @@ export function columnSettings({
     component: ChartNestedSettingColumns,
     getInheritedSettingsForObject: getInheritedSettingsForColumn,
     useRawSeries: true,
-    hidden,
     ...def,
   });
 }
@@ -144,6 +144,9 @@ function getTimeEnabledOptionsForUnit(
   return options;
 }
 
+const hasCoarseDateGranularity = (settings: ColumnSettings) =>
+  settings.date_granularity != null && settings.date_granularity !== "default";
+
 export const DATE_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
   date_style: {
     get title() {
@@ -160,7 +163,9 @@ export const DATE_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
     isValid: (column, settings) => {
       const unit = getFormattingColumnUnit(column);
       const options = getDateStyleOptionsForUnit(unit ?? "default");
-      return !!_.findWhere(options, { value: settings.date_style });
+      return !!_.findWhere(options, {
+        value: settings.date_style ?? undefined,
+      });
     },
     getProps: (column, settings) => ({
       options: getDateStyleOptionsForUnit(
@@ -173,16 +178,18 @@ export const DATE_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
           : undefined,
       ),
     }),
-    getHidden: (column) =>
+    getHidden: (column, settings) =>
+      hasCoarseDateGranularity(settings) ||
       getDateStyleOptionsForUnit(getFormattingColumnUnit(column) ?? "default")
         .length < 2,
+    readDependencies: ["date_granularity"],
   },
   date_separator: {
     get title() {
       return t`Date separators`;
     },
     widget: "radio",
-    default: "/",
+    getDefault: () => "/",
     getProps: (_column, settings) => {
       const style = /\//.test(settings.date_style ?? "")
         ? (settings.date_style ?? "")
@@ -196,24 +203,29 @@ export const DATE_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
       };
     },
     getHidden: (_column, settings) =>
+      hasCoarseDateGranularity(settings) ||
       !/\//.test(String(settings.date_style ?? "")),
+    readDependencies: ["date_style", "date_granularity"],
   },
   date_abbreviate: {
     get title() {
       return t`Abbreviate days and months`;
     },
     widget: "toggle",
-    default: false,
+    getDefault: () => false,
     inline: true,
     getHidden: (column, settings) => {
+      if (hasCoarseDateGranularity(settings)) {
+        return true;
+      }
       const unit = getFormattingColumnUnit(column);
       const format = getDateFormatFromStyle(
-        settings.date_style,
+        settings.date_style ?? undefined,
         unit ?? "default",
       );
       return !format || !format.match(/MMMM|dddd/);
     },
-    readDependencies: ["date_style"],
+    readDependencies: ["date_style", "date_granularity"],
   },
   time_enabled: {
     get title() {
@@ -232,25 +244,30 @@ export const DATE_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
       );
       return { options };
     },
-    getHidden: (column) =>
-      !hasHour(getFormattingColumnUnit(column)) || isDateWithoutTime(column),
+    getHidden: (column, settings) =>
+      hasCoarseDateGranularity(settings) ||
+      !hasHour(getFormattingColumnUnit(column)) ||
+      isDateWithoutTime(column),
     getDefault: (column) =>
       hasHour(getFormattingColumnUnit(column)) ? "minutes" : null,
+    readDependencies: ["date_granularity"],
   },
   time_style: {
     get title() {
       return t`Time style`;
     },
     widget: "radio",
-    default: "h:mm A",
+    getDefault: () => "h:mm A",
     getProps: (column) => ({
       options: getTimeStyleOptions(
         getFormattingColumnUnit(column) ?? "default",
       ),
     }),
     getHidden: (column, settings) =>
-      !settings.time_enabled || isDateWithoutTime(column),
-    readDependencies: ["time_enabled"],
+      hasCoarseDateGranularity(settings) ||
+      !settings.time_enabled ||
+      isDateWithoutTime(column),
+    readDependencies: ["time_enabled", "date_granularity"],
   },
 };
 
@@ -260,7 +277,7 @@ export const NUMBER_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
       return t`Style`;
     },
     widget: "select",
-    props: {
+    getProps: () => ({
       options: [
         {
           get name() {
@@ -287,7 +304,7 @@ export const NUMBER_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
           value: "currency",
         },
       ],
-    },
+    }),
     getDefault: getDefaultNumberStyle,
     // hide this for currency
     getHidden: (column, settings) =>
@@ -299,7 +316,7 @@ export const NUMBER_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
       return t`Unit of currency`;
     },
     widget: "select",
-    props: {
+    getProps: () => ({
       // FIXME: rest of these options
       options: currency.map(([_code, c]) => ({
         name: c.name,
@@ -307,7 +324,7 @@ export const NUMBER_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
       })),
       searchProp: "name",
       searchCaseSensitive: false,
-    },
+    }),
     getDefault: getDefaultCurrency,
     getHidden: (_column, settings) => settings.number_style !== "currency",
   },
@@ -357,7 +374,7 @@ export const NUMBER_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
       return t`Separator style`;
     },
     widget: "select",
-    props: {
+    getProps: () => ({
       options: [
         { name: "100,000.00", value: ".," },
         { name: "100 000,00", value: ", " },
@@ -365,7 +382,7 @@ export const NUMBER_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
         { name: "100000.00", value: "." },
         { name: "100’000.00", value: ".’" },
       ],
-    },
+    }),
     getDefault: getDefaultNumberSeparators,
   },
   decimals: {
@@ -373,42 +390,42 @@ export const NUMBER_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
       return t`Number of decimal places`;
     },
     widget: "number",
-    props: {
+    getProps: () => ({
       placeholder: "1",
       options: {
         isNonNegative: true,
         isInteger: true,
       },
-    },
+    }),
   },
   scale: {
     get title() {
       return t`Multiply by a number`;
     },
     widget: "number",
-    props: {
+    getProps: () => ({
       placeholder: "1",
-    },
+    }),
   },
   prefix: {
     get title() {
       return t`Add a prefix`;
     },
     widget: "input",
-    props: {
+    getProps: () => ({
       placeholder: "$",
-    },
+    }),
   },
   suffix: {
     get title() {
       return t`Add a suffix`;
     },
     widget: "input",
-    props: {
+    getProps: () => ({
       get placeholder() {
         return t`dollars`;
       },
-    },
+    }),
   },
   // Optimization: build a single NumberFormat object that is used by formatting.js
   _numberFormatter: {
@@ -447,9 +464,9 @@ const COMMON_COLUMN_SETTINGS: VisualizationSettingsDefinitions = {
   // markdown_template: {
   //   title: t`Markdown template`,
   //   widget: "input",
-  //   props: {
+  //   getProps: () => ({
   //     placeholder: "{{value}}",
-  //   },
+  //   }),
   // },
   column: {
     getValue: (column) => column,
@@ -549,9 +566,7 @@ export function tableColumnSettings({
 } = {}): VisualizationSettingsDefinitions {
   return {
     "table.columns": {
-      get section() {
-        return t`Columns`;
-      },
+      getSection: () => t`Columns`,
       // title: t`Columns`,
       widget: ChartSettingTableColumns,
       getHidden: (_series, vizSettings) => vizSettings["table.pivot"],

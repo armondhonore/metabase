@@ -9,10 +9,6 @@ import {
 import { EmptyState } from "metabase/common/components/EmptyState";
 import { ForwardRefLink } from "metabase/common/components/Link";
 import { trackDependencyEntitySelected } from "metabase/data-studio/analytics";
-import { useDispatch, useSelector } from "metabase/lib/redux";
-import * as Urls from "metabase/lib/urls";
-import type { DataStudioTableMetadataTab } from "metabase/lib/urls/data-studio";
-import { dependencyGraph } from "metabase/lib/urls/dependencies";
 import {
   FieldOrderPicker,
   NameDescriptionInput,
@@ -27,6 +23,7 @@ import {
   PLUGIN_LIBRARY,
   PLUGIN_REMOTE_SYNC,
 } from "metabase/plugins";
+import { useDispatch, useSelector } from "metabase/redux";
 import {
   Box,
   Button,
@@ -37,6 +34,9 @@ import {
   Tabs,
   Tooltip,
 } from "metabase/ui";
+import * as Urls from "metabase/urls";
+import type { DataStudioTableMetadataTab } from "metabase/urls/data-studio";
+import { dependencyGraph } from "metabase/urls/dependencies";
 import {
   type FieldId,
   type Table,
@@ -47,6 +47,7 @@ import {
 import S from "./TableSection.module.css";
 import { MeasureList } from "./components/MeasureList";
 import { SegmentList } from "./components/SegmentList";
+import { TableActionsMenu } from "./components/TableActionsMenu";
 import { TableAttributesEditSingle } from "./components/TableAttributesEditSingle";
 import { TableCollection } from "./components/TableCollection";
 import { TableMetadata } from "./components/TableMetadata";
@@ -58,7 +59,7 @@ interface Props {
   activeTab: DataStudioTableMetadataTab;
   canPublish: boolean;
   hasLibrary: boolean;
-  onSyncOptionsClick: () => void;
+  onUpdate: () => void;
 }
 
 type TableModalType = "library" | "publish" | "unpublish";
@@ -69,7 +70,7 @@ const TableSectionBase = ({
   activeTab,
   canPublish,
   hasLibrary,
-  onSyncOptionsClick,
+  onUpdate,
 }: Props) => {
   const [updateTable] = useUpdateTableMutation();
   const [updateTableSorting, { isLoading: isUpdatingSorting }] =
@@ -127,6 +128,7 @@ const TableSectionBase = ({
     if (error) {
       sendErrorToast(t`Failed to update table name`);
     } else {
+      onUpdate();
       sendSuccessToast(t`Table name updated`, async () => {
         const { error } = await updateTable({
           id: table.id,
@@ -212,6 +214,11 @@ const TableSectionBase = ({
     setModalType(undefined);
   };
 
+  const handleSuccessCloseModal = () => {
+    onUpdate();
+    handleCloseModal();
+  };
+
   const registerDependencyGraphTrackingEvent = () => {
     if (isConcreteTableId(table.id)) {
       trackDependencyEntitySelected({
@@ -224,86 +231,80 @@ const TableSectionBase = ({
 
   return (
     <Stack data-testid="table-section" gap="md" pb="xl">
-      <Box className={S.header}>
-        <NameDescriptionInput
-          description={table.description ?? ""}
-          descriptionPlaceholder={t`Give this table a description`}
-          name={table.display_name}
-          nameIcon="table2"
-          nameMaxLength={254}
-          namePlaceholder={t`Give this table a name`}
-          onNameChange={handleNameChange}
-          onDescriptionChange={handleDescriptionChange}
-        />
-      </Box>
-
-      <Group justify="stretch" gap="sm">
-        {canPublish && isLibraryEnabled && !remoteSyncReadOnly && (
-          <Button
-            flex="1"
-            p="sm"
-            leftSection={
-              <Icon name={table.is_published ? "unpublish" : "publish"} />
-            }
-            onClick={handlePublishToggle}
-          >
-            {table.is_published ? t`Unpublish` : t`Publish`}
-          </Button>
-        )}
-        <Button
-          flex="1"
-          leftSection={<Icon name="settings" />}
-          onClick={onSyncOptionsClick}
-        >
-          {t`Sync settings`}
-        </Button>
-        {isDependencyGraphEnabled && (
-          <Tooltip label={t`Dependency graph`}>
-            <Button
-              component={ForwardRefLink}
-              to={dependencyGraph({
-                entry: { id: Number(table.id), type: "table" },
-              })}
-              p="sm"
-              w="2.5rem"
-              flex="0 1 auto"
-              leftSection={<Icon name="dependencies" />}
-              aria-label={t`Dependency graph`}
-              onClickCapture={registerDependencyGraphTrackingEvent}
-              onAuxClick={registerDependencyGraphTrackingEvent}
-            />
-          </Tooltip>
-        )}
-
-        <Box style={{ flexGrow: 0, width: 40 }}>
-          <TableLink table={table} />
-        </Box>
-      </Group>
-
-      <TableAttributesEditSingle table={table} />
-
-      <TableSectionGroup title={t`Metadata`}>
-        <TableMetadata table={table} />
-      </TableSectionGroup>
-
-      {table.is_published && <TableCollection table={table} />}
-
       <Box>
         <Tabs value={activeTab} onChange={handleTabChange}>
           <Tabs.List mb="md">
-            <Tabs.Tab
-              value="field"
-              leftSection={<Icon name="list" />}
-            >{t`Fields`}</Tabs.Tab>
-            <Tabs.Tab
-              value="segments"
-              leftSection={<Icon name="segment2" />}
-            >{t`Segments`}</Tabs.Tab>
-            <Tabs.Tab
-              value="measures"
-              leftSection={<Icon name="ruler" />}
-            >{t`Measures`}</Tabs.Tab>
+            <Tabs.Tab value="details">{t`Details`}</Tabs.Tab>
+            <Tabs.Tab value="field">{t`Fields`}</Tabs.Tab>
+            <Tabs.Tab value="segments">{t`Segments`}</Tabs.Tab>
+            <Tabs.Tab value="measures">{t`Measures`}</Tabs.Tab>
           </Tabs.List>
+
+          <Tabs.Panel value="details">
+            <Stack gap="md">
+              <Box className={S.header}>
+                <NameDescriptionInput
+                  description={table.description ?? ""}
+                  descriptionPlaceholder={t`Give this table a description`}
+                  name={table.display_name}
+                  nameIcon="table2"
+                  nameMaxLength={254}
+                  namePlaceholder={t`Give this table a name`}
+                  onNameChange={handleNameChange}
+                  onDescriptionChange={handleDescriptionChange}
+                />
+              </Box>
+
+              <Group justify="stretch" gap="sm">
+                {canPublish && isLibraryEnabled && !remoteSyncReadOnly && (
+                  <Button
+                    flex="1"
+                    size="md"
+                    variant={table.is_published ? "default" : "filled"}
+                    leftSection={
+                      <Icon
+                        name={table.is_published ? "unpublish" : "publish"}
+                      />
+                    }
+                    onClick={handlePublishToggle}
+                  >
+                    {table.is_published ? t`Unpublish` : t`Publish`}
+                  </Button>
+                )}
+
+                {isDependencyGraphEnabled && (
+                  <Tooltip label={t`Dependency graph`}>
+                    <Button
+                      component={ForwardRefLink}
+                      to={dependencyGraph({
+                        entry: { id: Number(table.id), type: "table" },
+                      })}
+                      p="sm"
+                      w="2.5rem"
+                      flex="0 1 auto"
+                      leftSection={<Icon name="dependencies" />}
+                      aria-label={t`Dependency graph`}
+                      onClickCapture={registerDependencyGraphTrackingEvent}
+                      onAuxClick={registerDependencyGraphTrackingEvent}
+                    />
+                  </Tooltip>
+                )}
+
+                <Box style={{ flexGrow: 0, width: 40 }}>
+                  <TableLink table={table} />
+                </Box>
+                <TableActionsMenu table={table} />
+              </Group>
+
+              <TableAttributesEditSingle table={table} onUpdate={onUpdate} />
+
+              <TableSectionGroup title={t`Metadata`}>
+                <TableMetadata table={table} />
+              </TableSectionGroup>
+
+              {table.is_published && <TableCollection table={table} />}
+            </Stack>
+          </Tabs.Panel>
 
           <Tabs.Panel value="field">
             <Stack gap="md">
@@ -396,13 +397,13 @@ const TableSectionBase = ({
       <PLUGIN_LIBRARY.PublishTablesModal
         isOpened={modalType === "publish"}
         tableIds={[table.id]}
-        onPublish={handleCloseModal}
+        onPublish={handleSuccessCloseModal}
         onClose={handleCloseModal}
       />
       <PLUGIN_LIBRARY.UnpublishTablesModal
         isOpened={modalType === "unpublish"}
         tableIds={[table.id]}
-        onUnpublish={handleCloseModal}
+        onUnpublish={handleSuccessCloseModal}
         onClose={handleCloseModal}
       />
     </Stack>

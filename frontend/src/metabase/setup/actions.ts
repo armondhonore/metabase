@@ -1,20 +1,26 @@
 import { createAction } from "@reduxjs/toolkit";
 import { t } from "ttag";
 
-import { createDatabase } from "metabase/admin/databases/database";
+import { setupApi, userApi } from "metabase/api";
+import { loadLocalization } from "metabase/api/localization";
+import { runRtkEndpoint } from "metabase/api/utils/run-rtk-endpoint";
+import { createDatabase } from "metabase/redux/databases";
 import {
   initializeSettings,
   updateSetting,
   updateSettings,
-} from "metabase/admin/settings/settings";
-import { userApi } from "metabase/api";
-import { loadLocalization } from "metabase/lib/i18n";
-import { createAsyncThunk } from "metabase/lib/redux";
-import MetabaseSettings from "metabase/lib/settings";
+} from "metabase/redux/settings";
+import type {
+  InviteInfo,
+  Locale,
+  SetupStep,
+  State,
+  UserInfo,
+} from "metabase/redux/store";
+import { createAsyncThunk } from "metabase/redux/utils";
 import { getSetting } from "metabase/selectors/settings";
-import { SetupApi } from "metabase/services";
+import MetabaseSettings from "metabase/utils/settings";
 import type { DatabaseData, Settings, UsageReason } from "metabase-types/api";
-import type { InviteInfo, Locale, State, UserInfo } from "metabase-types/store";
 
 import {
   trackAddDataLaterClicked,
@@ -31,7 +37,6 @@ import {
   getSetupToken,
   getUsageReason,
 } from "./selectors";
-import type { SetupStep } from "./types";
 import { getDefaultLocale, getLocales } from "./utils";
 
 interface ThunkConfig {
@@ -83,9 +88,6 @@ export const updateLocale = createAsyncThunk(
   },
 );
 
-export const SUBMIT_LANGUAGE = "metabase/setup/SUBMIT_LANGUAGE";
-export const submitLanguage = createAction(SUBMIT_LANGUAGE);
-
 export const submitUser = createAsyncThunk<void, UserInfo, ThunkConfig>(
   "metabase/setup/SUBMIT_USER_INFO",
   async (user: UserInfo, { dispatch, getState, rejectWithValue }) => {
@@ -93,14 +95,18 @@ export const submitUser = createAsyncThunk<void, UserInfo, ThunkConfig>(
     const locale = getLocale(getState());
 
     try {
-      await SetupApi.create({
-        token,
-        user,
-        prefs: {
-          site_name: user.site_name,
-          site_locale: locale?.code,
+      await runRtkEndpoint(
+        {
+          token,
+          user,
+          prefs: {
+            site_name: user.site_name,
+            site_locale: locale?.code,
+          },
         },
-      });
+        dispatch,
+        setupApi.endpoints.createSetup,
+      );
     } catch (error) {
       return rejectWithValue(error);
     }
@@ -234,6 +240,10 @@ export const setEmbeddingHomepageFlags = createAsyncThunk(
 
     if (isEmbeddingUseCase || interestedInEmbedding) {
       settingsToChange["embedding-homepage"] = "visible";
+    }
+
+    if (interestedInEmbedding) {
+      settingsToChange["setup-embedding-autoenabled"] = true;
     }
 
     settingsToChange["setup-license-active-at-setup"] = isLicenseActive;

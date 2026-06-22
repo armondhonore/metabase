@@ -1,9 +1,9 @@
 import { t } from "ttag";
 
-import { getObjectKeys } from "metabase/lib/objects";
-import { parseTimestamp } from "metabase/lib/time-dayjs";
-import { checkNumber, isNotNull } from "metabase/lib/types";
-import { isEmpty } from "metabase/lib/validate";
+import { getObjectKeys } from "metabase/utils/objects";
+import { parseTimestamp } from "metabase/utils/time-dayjs";
+import { checkNumber, isNotNull } from "metabase/utils/types";
+import { isEmpty } from "metabase/utils/validate";
 import {
   ECHARTS_CATEGORY_AXIS_NULL_VALUE,
   INDEX_KEY,
@@ -19,7 +19,6 @@ import type {
   ChartDataset,
   DataKey,
   Datum,
-  Extent,
   NumericAxisScaleTransforms,
   SeriesExtents,
   SeriesModel,
@@ -35,7 +34,10 @@ import {
   nullDimensionWarning,
   unaggregatedDataWarning,
 } from "metabase/visualizations/lib/warnings";
-import type { ComputedVisualizationSettings } from "metabase/visualizations/types";
+import type {
+  ComputedVisualizationSettings,
+  Extent,
+} from "metabase/visualizations/types";
 import { isMetric } from "metabase-lib/v1/types/utils/isa";
 import {
   type DatasetColumn,
@@ -333,8 +335,8 @@ const hasInterpolatedAreaSeries = (
     );
     return Boolean(
       seriesSettings &&
-        seriesSettings["line.missing"] !== "none" &&
-        seriesSettings.display === "area",
+      seriesSettings["line.missing"] !== "none" &&
+      seriesSettings.display === "area",
     );
   });
 };
@@ -519,13 +521,33 @@ function getBarSeriesDataLabelTransform(
 function getBarSeriesZeroToNullTransform(
   barSeriesModels: SeriesModel[],
 ): ConditionalTransform {
+  const dataKeysWithNonZeroValues = new Set<DataKey>();
+  let hasCheckedNonZeroValues = false;
+
   return {
     condition: barSeriesModels.length > 0,
-    fn: (datum: Datum) => {
+    fn: (datum: Datum, _index: number, dataset: ChartDataset) => {
+      if (!hasCheckedNonZeroValues) {
+        barSeriesModels.forEach(({ dataKey }) => {
+          if (
+            dataset.some(
+              (datum) =>
+                typeof datum[dataKey] === "number" && datum[dataKey] !== 0,
+            )
+          ) {
+            dataKeysWithNonZeroValues.add(dataKey);
+          }
+        });
+        hasCheckedNonZeroValues = true;
+      }
+
       const transforedDatum = { ...datum };
 
       barSeriesModels.forEach(({ dataKey }) => {
-        transforedDatum[dataKey] = datum[dataKey] === 0 ? null : datum[dataKey];
+        transforedDatum[dataKey] =
+          dataKeysWithNonZeroValues.has(dataKey) && datum[dataKey] === 0
+            ? null
+            : datum[dataKey];
       });
 
       return transforedDatum;
@@ -805,7 +827,10 @@ export const applyVisualizationSettingsDataTransformations = (
           : value;
       }),
     },
-    getStackedDataLabelTransform(settings, seriesDataKeys),
+    getStackedDataLabelTransform(
+      settings,
+      stackModels.flatMap((stackModel) => stackModel.seriesKeys),
+    ),
     getBarSeriesDataLabelTransform(barSeriesModels),
     {
       condition:
@@ -837,7 +862,15 @@ export const sortDataset = (
 
       if (leftDate == null || rightDate == null) {
         showWarning?.(invalidDateWarning(leftDate == null ? left : right).text);
-        return 0;
+        if (leftDate == null && rightDate == null) {
+          return 0;
+        }
+        if (leftDate == null) {
+          return 1; // sort nulls to end
+        }
+        if (rightDate == null) {
+          return -1;
+        }
       }
 
       return leftDate.valueOf() - rightDate.valueOf();

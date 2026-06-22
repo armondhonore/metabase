@@ -1,7 +1,7 @@
 // eslint-disable-next-line no-restricted-imports
 import styled from "@emotion/styled";
 
-import { lighten } from "metabase/lib/colors";
+import { lighten } from "metabase/ui/colors";
 
 export const BreadcrumbsSeparator = styled.div`
   display: inline-block;
@@ -13,7 +13,7 @@ export const BreadcrumbsSeparator = styled.div`
 
 export const BreadcrumbsLink = styled.a`
   cursor: pointer;
-  color: var(--mb-color-filter);
+  color: var(--mb-color-core-filter);
   transition: color 200ms;
 
   &:hover {

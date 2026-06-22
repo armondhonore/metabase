@@ -4,8 +4,6 @@ title: Druid
 
 # Druid
 
-> Prefer the Druid JDBC connection.
-
 To add a database connection, click the **grid** icon in the top right, and navigate to **Admin** > **Databases** > **Add a database**.
 
 ## Edit connection details
@@ -34,15 +32,11 @@ See our [guide to SSH tunneling](../ssh-tunnel.md).
 
 ### Allow unfolding of JSON columns
 
-> Only available for the Druid JDBC connection.
-
 This enables unfolding of JSON columns into their component fields.
 
 See [JSON unfolding](../../data-modeling/json-unfolding.md).
 
 ### Authentication
-
-> Only available for the Druid JDBC connection.
 
 Toggle on to enable basic authentication with a username and password.
 
@@ -64,9 +58,9 @@ Turn this option **ON** to scan a sample of values every time Metabase runs a [s
 
 A fingerprinting query examines the first 10,000 rows from each column and uses that data to guesstimate how many unique values each column has, what the minimum and maximum values are for numeric and timestamp columns, and so on. If you leave this option **OFF**, Metabase will only fingerprint your columns once during setup.
 
-## Writeable connection
+## Writable connection
 
-Set up an additional connection used for write operations. See [Writeable connections](../writeable-connection.md).
+Set up an additional connection used for write operations. See [Writable connections](../writable-connection.md).
 
 ## Model features
 

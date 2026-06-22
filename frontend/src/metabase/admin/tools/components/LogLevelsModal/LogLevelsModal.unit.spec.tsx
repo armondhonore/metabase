@@ -16,7 +16,7 @@ import {
 } from "__support__/ui";
 import { getNextId } from "__support__/utils";
 import { ModalRoute } from "metabase/hoc/ModalRoute";
-import { checkNotNull } from "metabase/lib/types";
+import { checkNotNull } from "metabase/utils/types";
 import type { LoggerPreset } from "metabase-types/api";
 import { createMockLoggerPreset } from "metabase-types/api/mocks/logger";
 
@@ -59,7 +59,7 @@ const setup = ({ error, presets = [PRESET_A, PRESET_B] }: SetupOpts = {}) => {
       <ModalRoute
         path="levels"
         modal={LogLevelsModal}
-        modalProps={{ enableTransition: false }}
+        modalProps={{ transitionProps: { duration: 0 } }}
       />
     </Route>,
     {

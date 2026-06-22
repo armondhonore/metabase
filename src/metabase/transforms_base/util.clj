@@ -4,33 +4,33 @@
    This namespace contains functions that are used by both query and python transforms
    and do NOT require transform_run database access."
   (:require
-   [buddy.core.codecs :as codecs]
-   [buddy.core.hash :as buddy-hash]
    [clojure.string :as str]
    [java-time.api :as t]
+   [metabase.database-routing.core :as database-routing]
    [metabase.driver :as driver]
-   [metabase.driver.sql.query-processor :as sql.qp]
-   [metabase.driver.util :as driver.u]
+   [metabase.driver.sql.normalize :as sql.normalize]
    [metabase.events.core :as events]
    [metabase.lib-be.core :as lib-be]
    [metabase.lib.core :as lib]
    [metabase.lib.metadata :as lib.metadata]
    [metabase.lib.schema.common :as lib.schema.common]
-   [metabase.query-processor :as qp]
+   [metabase.lib.util :as lib.util]
    [metabase.query-processor.compile :as qp.compile]
+   [metabase.query-processor.core :as qp]
    [metabase.query-processor.middleware.add-remaps :as remap]
    [metabase.query-processor.middleware.catch-exceptions :as qp.catch-exceptions]
    [metabase.query-processor.parameters.dates :as params.dates]
    [metabase.query-processor.preprocess :as qp.preprocess]
    [metabase.sync.core :as sync]
    [metabase.transforms-base.interface :as transforms-base.i]
+   [metabase.transforms-base.schema :as transforms-base.schema]
    [metabase.util :as u]
    [metabase.util.date-2 :as u.date]
-   [metabase.util.honey-sql-2 :as h2x]
    [metabase.util.i18n :as i18n]
    [metabase.util.log :as log]
    [metabase.util.malli :as mu]
    [metabase.util.malli.registry :as mr]
+   [metabase.workspaces.table-remapping :as ws.table-remapping]
    [toucan2.core :as t2])
   (:import
    (java.time Instant LocalDate LocalDateTime LocalTime OffsetDateTime OffsetTime ZonedDateTime)
@@ -63,6 +63,32 @@
   (when (query-transform? transform)
     (let [query (-> transform :source :query)]
       (lib/native-only-query? query))))
+
+(defn table-template-tag-name
+  "Return the name (key) of the table template tag in `query` that refers to `table-id`, or nil.
+
+  This is the table variable the incremental range filter is injected into (see
+  `inject-filters-into-table-tag`). When `table-id` is nil, any table template tag qualifies."
+  [query table-id]
+  (some (fn [[k v]]
+          (when (and (#{:table "table"} (:type v))
+                     (or (nil? table-id) (= table-id (:table-id v))))
+            k))
+        (lib/template-tags query)))
+
+(defn incremental-table-tag-name
+  "Return the name of the table template tag the incremental range filter targets in `transform`, or
+  nil when the source query has no suitable table variable.
+
+  The range filter is injected into the table variable referring to the checkpoint field's table
+  (see `inject-filters-into-table-tag`); when no checkpoint field has been selected yet, any table
+  variable qualifies. A nil result for a table-incremental native transform is a broken state — there
+  is no table variable to filter on. This can happen when the SQL is edited to drop the table tag
+  after the transform was made incremental."
+  [{:keys [source]}]
+  (let [field-id (get-in source [:source-incremental-strategy :checkpoint-filter-field-id])
+        table-id (when field-id (t2/select-one-fn :table_id :model/Field field-id))]
+    (table-template-tag-name (:query source) table-id)))
 
 (defn python-transform?
   "Check if this is a Python transform."
@@ -112,12 +138,31 @@
 
 ;;; ------------------------------------------------- Table Names -------------------------------------------------
 
+(defn- resolve-nil-schema
+  "When a table has nil schema, check if the physical table exists under the driver's
+   default schema. If so, return that schema. Otherwise return nil.
+   This handles the case where transforms create tables without explicit schema
+   but the driver needs a schema to find the table during sync."
+  [driver database table]
+  (when-let [default-schema (try (sql.normalize/default-schema driver) (catch Exception _ nil))]
+    (when (driver/table-exists? driver database {:schema default-schema :name (:name table)})
+      default-schema)))
+
 (defn qualified-table-name
-  "Return the name of the target table of a transform as a possibly qualified symbol."
+  "Return the transform target as a `:schema/name` (or bare `:name`) HoneySQL
+   identifier. Consumers downstream rely on `name`/`namespace` to extract the
+   parts (e.g. `metabase.driver.sql/run-transform! [:sql :table]`), so this stays
+   2-segment.
+
+   The `:db` slot — populated for engines whose `qualified-name-components`
+   includes `:db` (Snowflake / SQL Server / BigQuery / MySQL) — is **not** encoded
+   here. It travels separately on `transform-details` as `:output-db` and is
+   prepended at the SQL emission site. See
+   [[metabase.driver.sql.query-processor/compile-transform :sql]]."
   [_driver {:keys [schema name]}]
-  (if schema
-    (keyword schema name)
-    (keyword name)))
+  (if (str/blank? schema)
+    (keyword name)
+    (keyword schema name)))
 
 (defn temp-table-name
   "Generate a temporary table name with current timestamp in milliseconds.
@@ -145,11 +190,6 @@
 
 ;;; ------------------------------------------------- Incremental/Checkpoint Helpers -------------------------------------------------
 
-(defn- checkpoint-incremental?
-  "Returns true if `source` uses checkpoint-based incremental strategy."
-  [source]
-  (= :checkpoint (some-> source :source-incremental-strategy :type keyword)))
-
 (defn supported-incremental-filter-type?
   "Returns true if the given base-type is supported for incremental filtering.
 
@@ -158,117 +198,185 @@
   (or (isa? base-type :type/Temporal)
       (isa? base-type :type/Number)))
 
-(defn- source->checkpoint-filter-unique-key
-  "Extract the checkpoint filter column from `query` using the unique key specified in `source-incremental-strategy`."
-  [query source-incremental-strategy]
-  (some->> source-incremental-strategy :checkpoint-filter-unique-key (lib/column-with-unique-key query)))
+(defn full-incremental-run?
+  "True when an incremental transform should drop-and-recreate the target rather than append.
+  Fires whenever `last_checkpoint_value` is nil — covers the literal first run, and any run after the
+  `:model/Transform` before-update hook clears the watermark on a `checkpoint-filter-field-id`
+  change. Stays true across failed attempts since the predicate only inspects
+  `:last_checkpoint_value`."
+  [{:keys [target last_checkpoint_value]}]
+  (and (= :table-incremental (keyword (:type target)))
+       (nil? last_checkpoint_value)))
 
-(defn- source->checkpoint-filter-column
-  "Resolve the checkpoint filter column for an incremental transform.
+(defn- encode-checkpoint-value [v]
+  (if (number? v)
+    (str v)
+    (u.date/format v)))
 
-  Tries to resolve the column using the unique key first.
-  Falls back to looking up the column by name from the target table if a `:checkpoint-filter` is specified.
+(defn checkpoint-span-attrs
+  "Build a map of OTel span attributes from `source-range-params`. Returns an empty
+  map when params are nil. Values are encoded as strings (the same encoding used
+  for persistence) so spans render consistently regardless of base type."
+  [source-range-params]
+  (let [{:keys [checkpoint-filter-field-id]
+         {lo-value :value} :lo
+         {hi-value :value} :hi} source-range-params]
+    (cond-> {}
+      checkpoint-filter-field-id (assoc :transform/checkpoint-field-id checkpoint-filter-field-id)
+      (some? lo-value)           (assoc :transform/checkpoint-lo (encode-checkpoint-value lo-value))
+      (some? hi-value)           (assoc :transform/checkpoint-hi (encode-checkpoint-value hi-value)))))
 
-  Validates that the resolved column has a supported type for checkpoint filtering (numeric or temporal).
-  Throws an exception if the column type is not supported."
-  [query source-incremental-strategy table metadata-provider]
-  (let [{:keys [checkpoint-filter checkpoint-filter-unique-key]} source-incremental-strategy]
-    (when-some [{column-name :name
-                 :keys [base-type]
-                 :as column}
-                (cond
-                  checkpoint-filter-unique-key
-                  (source->checkpoint-filter-unique-key query source-incremental-strategy)
-                  checkpoint-filter
-                  (when-some [field-id (t2/select-one-pk :model/Field
-                                                         :table_id (:id table)
-                                                         :name checkpoint-filter)]
-                    (lib.metadata/field metadata-provider field-id)))]
-      (when-not (supported-incremental-filter-type? base-type)
-        (throw (ex-info (str "Checkpoint column '" column-name "' has unsupported type " (pr-str base-type) ". "
-                             "Only numeric and temporal columns are supported for incremental filtering.")
-                        {:column-name column-name
-                         :base-type   base-type})))
-      column)))
+(defn save-watermark!
+  "Commits the incremental transforms :hi watermark value to the appdb."
+  [transform-id source-range-params]
+  (let [hi-value (:value (:hi source-range-params))]
+    (t2/update! :model/Transform
+                transform-id
+                {:last_checkpoint_value (some-> hi-value encode-checkpoint-value)})))
 
-(declare target-table)
+(defn save-run-checkpoint-range!
+  "Persist the checkpoint range (lo/hi) on a transform run record.
+  This is called early in execution so the range is recorded even if the run fails."
+  [run-id source-range-params]
+  (when (and run-id source-range-params)
+    (let [{:keys [checkpoint-filter-field-id lo hi]} source-range-params]
+      (t2/update! :model/TransformRun run-id
+                  (cond-> {:checkpoint_filter_field_id checkpoint-filter-field-id}
+                    lo (assoc :checkpoint_lo_value (encode-checkpoint-value (:value lo)))
+                    hi (assoc :checkpoint_hi_value (encode-checkpoint-value (:value hi))))))))
 
-(defn next-checkpoint
-  "Build a query to compute the MAX of the checkpoint column from the target table.
+(defn- coerce-to-local-datetime
+  "Coerce a temporal value to LocalDateTime, stripping any timezone information."
+  [t]
+  (condp instance? t
+    OffsetDateTime (t/local-date-time t)
+    ZonedDateTime  (t/local-date-time t)
+    Instant        (t/local-date-time t (t/zone-id "UTC"))
+    t))
 
-  Returns a map with `:query` (MBQL query selecting the max) and `:filter-column` (column metadata),
-  or `nil` if the transform doesn't use checkpoint-based incremental strategy or the target table doesn't exist."
+(defn- maybe-coerce-temporal
+  [base-type t]
+  (cond-> t
+    (and (isa? base-type :type/DateTime)
+         (not (isa? base-type :type/DateTimeWithTZ)))
+    coerce-to-local-datetime))
+
+(defn- parse-checkpoint-value
+  "Parse a serialized checkpoint value string according to its base-type keyword.
+  For temporal types, coerces the result to match the column's base-type."
+  [base-type s]
+  (cond
+    (not (string? s))               (maybe-coerce-temporal base-type s)
+    (isa? base-type :type/Float)    (bigdec s)
+    (isa? base-type :type/Number)   (biginteger s)
+    (isa? base-type :type/Temporal) (maybe-coerce-temporal base-type (u.date/parse s))
+    :else (throw (ex-info (str "Unsupported checkpoint type: " (pr-str base-type))
+                          {:base-type base-type}))))
+
+(defn- tag-checkpoint-value
+  "Wrap a raw checkpoint value from the QP into a map `{:value parsed}`."
+  [base-type raw-value]
+  {:value (parse-checkpoint-value base-type raw-value)})
+
+(defn- inject-filters-into-table-tag
+  "Inject `:source-filters` into the table template tag matching the checkpoint field's table.
+
+   Instead of manually expanding {{tag}} to a subquery SQL string, this adds filter metadata
+   to the template tag so the QP's existing pipeline handles substitution. The filters specify
+   field-id-based comparisons (e.g. :> lo, :<= hi) that get rendered as a filtered subquery
+   in `->replacement-snippet-info`."
+  [query source-range-params]
+  (let [{:keys [checkpoint-filter-field-id lo hi column]} source-range-params
+        table-id  (:table-id column)
+        tag-name  (table-template-tag-name query table-id)
+        _         (when-not tag-name
+                    (throw (ex-info "No table variable found for checkpoint field's table"
+                                    {:checkpoint-table-id table-id
+                                     :template-tags       (lib/template-tags query)})))
+        filters   (cond-> []
+                    lo (conj {:field-id checkpoint-filter-field-id :op :> :value (:value lo)})
+                    hi (conj {:field-id checkpoint-filter-field-id :op :<= :value (:value hi)}))]
+    (lib.util/update-query-stage
+     query 0
+     #(assoc-in % [:template-tags tag-name :source-filters] filters))))
+
+(mu/defn get-source-range-params :- [:maybe ::transforms-base.schema/source-range-params]
+  "Returns information on the incremental range filters that ought to be applied to a source query.
+
+  Returns a map:
+   :column                     (the lib column value of the incremental filter column)
+   :checkpoint-filter-field-id (the field ID of the checkpoint column)
+   Range predicate terms (maps :type, :value), can be nil (in which case the filter clause should be omitted):
+   :lo                         values in the source table must be > this :value.
+   :hi                         values in the source table must be <= this :value.
+   :rows-available             count of source rows in (lo, hi] from the same scan; nil if unavailable."
   [{:keys [source target] :as transform}]
-  (let [db-id (transforms-base.i/target-db-id transform)]
-    (when (checkpoint-incremental? source)
-      (when-let [table (target-table db-id target)]
-        (let [metadata-provider (lib-be/application-database-metadata-provider db-id)
-              table-metadata (lib.metadata/table metadata-provider (:id table))
-              query (lib/query metadata-provider table-metadata)]
-          (when-let [filter-column (source->checkpoint-filter-column query
-                                                                     (:source-incremental-strategy source)
-                                                                     table metadata-provider)]
-            {:query (-> query (lib/aggregate (lib/max filter-column)))
-             :filter-column filter-column}))))))
+  (let [{:keys [source-incremental-strategy]} source
+        {:keys [checkpoint-filter-field-id]} source-incremental-strategy]
+    (when (and (= "table-incremental" (:type target))
+               (native-query-transform? transform)
+               (not (some (fn [[_k v]] (#{:table "table"} (:type v)))
+                          (lib/template-tags (:query source)))))
+      (let [msg (i18n/tru (str "Incremental transform with a native query requires a table variable. "
+                               "Please add a table variable to the query and update the checkpoint field."))]
+        (throw (ex-info msg {:transform-message msg}))))
+    (when (and (= "table-incremental" (:type target))
+               (not checkpoint-filter-field-id))
+      (let [msg (i18n/tru (str "Incremental transform is enabled but no checkpoint field is selected. "
+                               "Please select a checkpoint field in the transform settings."))]
+        (throw (ex-info msg {:transform-message msg}))))
+    (when checkpoint-filter-field-id
+      (let [{:keys [last_checkpoint_value]} transform
+            db-id             (transforms-base.i/target-db-id transform)
+            metadata-provider (lib-be/application-database-metadata-provider db-id)
+            column            (lib.metadata/field metadata-provider checkpoint-filter-field-id)
+            _                   (when (or (nil? column) (not (:active column)))
+                                  (throw (ex-info "Checkpoint field does not exist or is not active"
+                                                  {:checkpoint-filter-field-id checkpoint-filter-field-id})))
+            _ (when-not (supported-incremental-filter-type? (:base-type column))
+                (throw (ex-info (str "Checkpoint column '" (:name column) "' has unsupported type " (pr-str (:base-type column)) ". "
+                                     "Only numeric and temporal columns are supported for incremental filtering.")
+                                {:column column})))
+            base-type         (:base-type column)
+            lo                (when last_checkpoint_value (parse-checkpoint-value base-type last_checkpoint_value))
 
-(defn- next-checkpoint-value
-  "Execute the checkpoint query and normalize the result for database insertion.
-  Returns `nil` if the target table is empty."
-  [{:keys [query filter-column]}]
-  (let [{:keys [base-type]} filter-column
-        v (some-> query qp/process-query :data :rows first first)]
-    ;; QP return values are lossy, we do a bit of parsing to ensure they're of the right
-    ;; shape for reinsertion
-    (cond
-      (nil? v)
-      nil
-
-      (isa? base-type :type/Integer)
-      (bigint v)
-
-      ;; any other number that's not an integer, should be a decimal/float
-      (number? v)
-      (bigdec v)
-
-      :else v)))
+            ;; Combine max + count in one scan: avoids a second round-trip and pins both
+            ;; numbers to the same point-in-time view of the source.
+            [max-value rows-available]
+            (let [table-id          (:table-id column)
+                  table-metadata    (lib.metadata/table metadata-provider table-id)
+                  base-query        (lib/query metadata-provider table-metadata)
+                  filtered-query    (if lo (lib/filter base-query (lib/> column lo)) base-query)
+                  query             (-> (lib/aggregate (lib/append-stage filtered-query) (lib/max column))
+                                        (lib/aggregate (lib/count)))
+                  query-result      (qp/process-query query)
+                  [mv cv]           (first (get-in query-result [:data :rows]))]
+              [mv (some-> cv long)])]
+        (cond-> {:column                     column
+                 :checkpoint-filter-field-id checkpoint-filter-field-id
+                 :lo                         (when lo {:value lo})
+                 :hi                         (cond (some? max-value) (tag-checkpoint-value base-type max-value)
+                                                   lo {:value lo})}
+          (some? rows-available) (assoc :rows-available rows-available))))))
 
 (defn preprocess-incremental-query
-  "Add checkpoint checkpoint filtering to a query for incremental execution.
+  "Add checkpoint filtering to a query for incremental execution.
 
-  For native queries with a `checkpoint` template tag, adds the checkpoint as a parameter.
-  For MBQL queries, adds a filter clause `WHERE checkpoint_column > checkpoint`.
-  Returns the query unchanged on first run (no checkpoint) or for native queries without the checkpoint tag."
-  [query source-incremental-strategy checkpoint]
-  (if-let [checkpoint-value (next-checkpoint-value checkpoint)]
+   For native queries, injects `:source-filters` into the table template tag matching the checkpoint
+   field's table. The QP's substitution pipeline renders these as a filtered subquery.
+   For MBQL queries, adds filter clauses `WHERE checkpoint_column > lo AND checkpoint_column <= hi`.
+   Returns the query unchanged when source-range-params is nil."
+  [query source-range-params]
+  (if source-range-params
     (if (lib/native? query)
-      ;; native query with explicit checkpoint filter
-      (if (get-in query [:stages 0 :template-tags "checkpoint"])
-        (update query :parameters conj
-                {:type (if (number? checkpoint-value) :number :text)
-                 :target [:variable [:template-tag "checkpoint"]]
-                 :value checkpoint-value})
-        query)
-      ;; mbql query
-      (lib/filter query (lib/> (source->checkpoint-filter-unique-key query source-incremental-strategy) checkpoint-value)))
+      ;; Native: inject source-filters into the table template tag — QP handles the rest
+      (inject-filters-into-table-tag query source-range-params)
+      ;; MBQL: add filter clauses
+      (cond-> query
+        (:lo source-range-params) (lib/filter 0 (lib/>  (:column source-range-params) (:value (:lo source-range-params))))
+        (:hi source-range-params) (lib/filter 0 (lib/<= (:column source-range-params) (:value (:hi source-range-params))))))
+    ;; No range params - return unchanged
     query))
-
-(defn- post-process-incremental-query
-  "Wrap a compiled native query with checkpoint filtering for native queries without explicit checkpoint tags.
-
-  Generates SQL that wraps the original query as a subquery and filters by `checkpoint_filter > (checkpoint_query)`. "
-  [outer-query driver {:keys [source-incremental-strategy] :as source} {checkpoint-query :query :as checkpoint}]
-  (let [{:keys [checkpoint-filter]} source-incremental-strategy]
-    (if (and (lib/native? (:query source))
-             (not (get-in (:query source) [:stages 0 :template-tags "checkpoint"]))
-             (next-checkpoint-value checkpoint))
-      (let [wrap-query (fn [query]
-                         (let [honeysql-query {:select [:*]
-                                               :from [[[:raw (str "(" query ")")] :subquery]]
-                                               :where [:> (h2x/identifier :field checkpoint-filter)
-                                                       [:raw (str "(" (:query (qp.compile/compile checkpoint-query)) ")")]]}]
-                           (first (sql.qp/format-honeysql driver honeysql-query))))]
-        (update outer-query :query wrap-query))
-      outer-query)))
 
 (mu/defn validate-transform-query :- [:maybe [:map [:error :string]]]
   "Verifies that a query transform's query can actually be run as is.  Returns nil on success and an error map on failure."
@@ -283,21 +391,18 @@
 
 (defn compile-source
   "Compile the source query of a transform to SQL, applying incremental filtering if required."
-  [{:keys [source] :as transform}]
-  (let [{:keys [source-incremental-strategy] query-type :type} source]
-    (case (keyword query-type)
-      :query
-      (let [checkpoint (next-checkpoint transform)
-            query (:query source)
-            driver (some->> query :database (t2/select-one :model/Database) :engine keyword)]
-        (binding [driver/*compile-with-inline-parameters*
-                  (or (= :clickhouse driver)
-                      driver/*compile-with-inline-parameters*)]
-          (-> query
-              (preprocess-incremental-query source-incremental-strategy checkpoint)
-              massage-sql-query
-              qp.compile/compile
-              (post-process-incremental-query driver source checkpoint)))))))
+  [{:keys [source]} source-range-params]
+  (let [{query-type :type} source]
+    (assert (= :query (keyword query-type)))
+    (let [query  (:query source)
+          driver (some->> query :database (t2/select-one :model/Database) :engine keyword)]
+      (binding [driver/*compile-with-inline-parameters*
+                (or (= :clickhouse driver)
+                    driver/*compile-with-inline-parameters*)]
+        (-> query
+            (preprocess-incremental-query source-range-params)
+            massage-sql-query
+            qp.compile/compile)))))
 
 ;;; ------------------------------------------------- Target Table Management -------------------------------------------------
 
@@ -318,14 +423,43 @@
         {driver :engine :as database} (t2/select-one :model/Database db-id)]
     (driver/table-exists? driver database target)))
 
+(defn- canonicalize-target
+  "If `target` is workspace-rewritten (i.e. its `(schema, name)` matches the
+   to-side of an active TableRemapping for `db-id`), return `target` with
+   `:schema` and `:name` swapped back to canonical. Else return `target`
+   unchanged. The transform pipeline mutates `:target.schema` to the workspace
+   output schema in `metabase.transforms.execute/resolve-target` so writes
+   land in isolation; `:model/Table` rows must stay at the canonical schema,
+   so we invert here.
+
+   `canonical-schema+name` returns a `{:db :schema :name}` map with slot
+   values already normalized to `:model/Table` row vocabulary (nil for
+   engines that don't emit a slot, string otherwise) — directly usable as a
+   Table-row predicate without further translation."
+  [db-id target]
+  (let [lookup-spec {:db (:db target) :schema (:schema target) :name (:name target)}]
+    (if-let [{:keys [db schema name]} (ws.table-remapping/canonical-schema+name db-id lookup-spec)]
+      (assoc target :db db :schema schema :name name)
+      target)))
+
 (defn- sync-table!
   ([database target] (sync-table! database target nil))
   ([database target {:keys [create?]}]
-   (when-let [table (or (target-table (:id database) target)
-                        (when create?
-                          (sync/create-table! database (select-keys target [:schema :name :data_source :data_authority :is_writable]))))]
-     (sync/sync-table! table)
-     table)))
+   (let [target (canonicalize-target (:id database) target)]
+     (when-let [table (or (target-table (:id database) target)
+                          (when create?
+                            (sync/create-table! database (select-keys target [:schema :name :data_source :data_authority :is_writable]))))]
+       ;; If the table has nil schema, check if the physical table actually lives under
+       ;; the driver's default schema. If so, fix the Table record before syncing.
+       (let [table (if (nil? (:schema table))
+                     (if-let [actual-schema (resolve-nil-schema (:engine database) database table)]
+                       (do (t2/update! :model/Table (:id table) {:schema actual-schema})
+                           (-> (t2/select-one :model/Table (:id table))
+                               (t2/hydrate :db)))
+                       table)
+                     table)]
+         (sync/sync-table! table)
+         table)))))
 
 (defn activate-table-and-mark-computed!
   "Activate table for `target` in `database` in the app db."
@@ -420,100 +554,6 @@
   (log/infof "Renaming tables: %s" (pr-str rename-map))
   (driver/rename-tables! driver database-id rename-map))
 
-;;; ------------------------------------------------- Secondary Index Management -------------------------------------------------
-
-(def ^:private metabase-index-prefix "mb_transform_idx_")
-
-(defn- incremental-filter-index-name [schema table-name filter-column-name]
-  (let [prefix metabase-index-prefix
-        suffix (codecs/bytes->hex (buddy-hash/md5 (str/join "|" [schema table-name filter-column-name])))]
-    (str prefix suffix)))
-
-(defn- should-index-incremental-filter-column? [driver database]
-  (and (driver.u/supports? driver :describe-indexes database)
-       (driver.u/supports? driver :transforms/index-ddl database)))
-
-(defn- metabase-owned-index? [index]
-  (str/starts-with? (:index-name index) metabase-index-prefix))
-
-(defn- metabase-incremental-filter-index [filter-column target]
-  (let [table-name  (:name target)
-        schema      (:schema target)
-        filter-name (:name filter-column)]
-    ;; match the schema used by describe-table-indexes (:value denotes the column name, assumed leading column if a composite index)
-    {:index-name (incremental-filter-index-name schema table-name filter-name)
-     :value      filter-name}))
-
-(defn- decide-secondary-index-ddl
-  "Decides which indexes should be dropped/created on the target table.
-
-  e.g. Indexing the incremental :filter-column to accelerate MAX(target.checkpoint) queries on OLTP databases.
-
-  Indexes are represented as maps with at least the keys :index-name, :value.
-  This matches the form used by [[metabase.driver/describe-table-indexes]].
-
-  Returns a map:
-  :drop   - a vector of indexes that are redundant and should be dropped.
-  :create - a vector of desirable indexes that do not exist and that should be created.
-
-  Notes:
-  - If user covering indexes exist they should be reused.
-  - Will never drop user indexes.
-  - Indexes we previously created and are no longer required are dropped."
-  [{:keys [filter-column indexes target database]}]
-  (let [[mb-indexes user-indexes] ((juxt filter remove) metabase-owned-index? indexes)
-        default-mb-index    (when filter-column (metabase-incremental-filter-index filter-column target))
-        column-name         (:name filter-column)
-        existing-user-index (first (filter #(= (:value %) column-name) user-indexes))
-        existing-mb-index   (first (filter #(= (:index-name %) (:index-name default-mb-index)) mb-indexes))
-        driver              (:engine database)
-        intended-index      (when (should-index-incremental-filter-column? driver database)
-                              ;; Prefer reuse to not create redundant indexes
-                              (or existing-user-index default-mb-index))
-        drop                (if intended-index
-                              (remove #(= (:index-name intended-index) (:index-name %)) mb-indexes)
-                              mb-indexes)
-        create              (when (and intended-index
-                                       (not= (:index-name intended-index) (:index-name existing-user-index))
-                                       (not= (:index-name intended-index) (:index-name existing-mb-index)))
-                              [intended-index])]
-    {:drop   (vec drop)
-     :create (vec create)}))
-
-(defn execute-secondary-index-ddl-if-required!
-  "If target table index modifications are required, executes those CREATE/DROP commands.
-  See [[decide-secondary-index-ddl]] for details.
-
-  `run-id` is optional - if nil, instrumentation/timing is skipped.
-  `with-stage-timing-fn` is optional - if provided, will be called as (with-stage-timing-fn run-id stage thunk)."
-  ([transform database target]
-   (execute-secondary-index-ddl-if-required! transform nil database target nil))
-  ([transform run-id database target with-stage-timing-fn]
-   (when (driver.u/supports? (:engine database) :describe-indexes database)
-     (let [driver     (:engine database)
-           indexes    (driver/describe-table-indexes driver database target)
-           checkpoint (next-checkpoint transform)
-           {:keys [drop create]}
-           (decide-secondary-index-ddl
-            {:filter-column (:filter-column checkpoint)
-             :database      database
-             :target        target
-             :indexes       indexes})
-           maybe-timed (fn [stage thunk]
-                         (if (and run-id with-stage-timing-fn)
-                           (with-stage-timing-fn run-id stage thunk)
-                           (thunk)))]
-       (doseq [{:keys [index-name value]} drop]
-         (maybe-timed [:import :drop-incremental-filter-index]
-                      (fn []
-                        (log/infof "Dropping secondary index %s(%s) for target %s" index-name value (pr-str target))
-                        (driver/drop-index! driver (:id database) (:schema target) (:name target) index-name))))
-       (doseq [{:keys [index-name value]} create]
-         (maybe-timed [:import :create-incremental-filter-index]
-                      (fn []
-                        (log/infof "Creating secondary index %s(%s) for target %s" index-name value (pr-str target))
-                        (driver/create-index! driver (:id database) (:schema target) (:name target) index-name [value]))))))))
-
 ;;; ------------------------------------------------- Post-Execution Completion -------------------------------------------------
 
 (defn complete-execution!
@@ -530,17 +570,13 @@
    to preserve the correct order of operations."
   [transform opts]
   (let [{:keys [target]} transform
-        {:keys [run-id with-stage-timing-fn publish-events?]
+        {:keys [publish-events?]
          :or   {publish-events? true}} opts
         db-id (transforms-base.i/target-db-id transform)
         database (t2/select-one :model/Database db-id)]
-    ;; Sync target table
-    (sync-target! target database)
-    ;; Mark the table as owned by this transform
-    (when-let [table (t2/select-one :model/Table
-                                    :db_id db-id
-                                    :schema (:schema target)
-                                    :name (:name target))]
+    ;; Sync target table, set target_table_id on transform, and mark table as owned by this transform
+    (when-let [table (sync-target! target database)]
+      (t2/update! :model/Transform (:id transform) {:target_table_id (:id table)})
       (t2/update! :model/Table (:id table) {:transform_id (:id transform)}))
     ;; Publish event after sync so the table exists in AppDB.
     (when publish-events?
@@ -549,17 +585,14 @@
                                        :transform-id   (:id transform)
                                        :transform-type (keyword (:type target))
                                        :output-schema  (:schema target)
-                                       :output-table   (qualified-table-name (:engine database) target)}}))
-    ;; Create secondary indexes if needed
-    (execute-secondary-index-ddl-if-required!
-     transform run-id database target with-stage-timing-fn)))
+                                       :output-table   (qualified-table-name (:engine database) target)}}))))
+
+(defn output-table
+  "Return the output table created by a transform, looked up via `transform_id`."
+  [transform]
+  (t2/select-one :model/Table :transform_id (:id transform)))
 
 ;;; ------------------------------------------------- Source Table Schemas -------------------------------------------------
-
-(mu/defn source-tables-vec->alias-id-map :- [:map-of :string [:maybe :int]]
-  "Convert source-table entries to `{alias -> table_id}` map."
-  [entries :- [:sequential ::source-table-entry]]
-  (into {} (map (juxt :alias :table_id)) entries))
 
 ;;; ------------------------------------------------- Source Table Resolution -------------------------------------------------
 
@@ -601,8 +634,8 @@
   "A source table entry in the array format. Combines alias with table reference."
   [:map
    [:alias :string]
-   [:database_id {:optional true} :int]
-   [:schema {:optional true} [:maybe :string]]
+   [:database_id :int]
+   [:schema [:maybe :string]]
    [:table {:optional true} :string]
    [:table_id {:optional true} [:maybe :int]]])
 
@@ -612,7 +645,7 @@
   For entries with only :database_id/:schema/:table, looks up :table_id.
   Throws if an integer table ID references a non-existent table.
   Map refs with non-existent tables get nil table_id (resolved later at execute time)."
-  [source-tables :- [:sequential ::source-table-entry]]
+  [source-tables :- [:sequential [:map [:alias :string]]]]
   (let [;; Entries that have table_id but lack table metadata need lookup
         needs-metadata   (filter (fn [e] (and (:table_id e) (not (:table e)))) source-tables)
         int-id->metadata (when (seq needs-metadata)
@@ -635,7 +668,8 @@
               (and (:table_id entry) (not (:table entry)))
               (merge (int-id->metadata (:table_id entry)) entry)
 
-              ;; Has table metadata but no table_id — look it up
+              ;; Has table metadata but no table_id — look it up. Leaves :table_id nil if the
+              ;; referenced table doesn't exist yet; resolved later at execute time.
               (missing-table-id? entry)
               (assoc entry :table_id (ref-lookup (source-table-ref->key entry)))
 
@@ -643,24 +677,23 @@
               :else entry))
           source-tables)))
 
-(mu/defn resolve-source-tables :- [:map-of :string :int]
-  "Resolve source-table entries to `{alias -> table_id}`. Throws if any table not found.
+(mu/defn resolve-source-tables :- [:sequential ::source-table-entry]
+  "Resolve source-table entries to entries with :table_id filled in. Throws if any table not found.
   For execute time — all entries must resolve to valid table IDs."
   [source-tables :- [:sequential ::source-table-entry]]
   (let [needs-lookup (filter missing-table-id? source-tables)
         lookup       (or (batch-lookup-table-ids needs-lookup) {})
-        resolved     (u/for-map [entry source-tables]
-                       [(:alias entry) (or (:table_id entry) (lookup (source-table-ref->key entry)))])
-        unresolved   (for [entry source-tables
-                           :let [table-id (or (:table_id entry) (lookup (source-table-ref->key entry)))]
-                           :when (nil? table-id)]
-                       {:alias (:alias entry)
-                        :table (if-let [schema (:schema entry)]
-                                 (str schema "." (:table entry))
-                                 (:table entry))
-                        :ref   entry})]
+        resolved     (mapv (fn [entry]
+                             (let [table-id (or (:table_id entry) (lookup (source-table-ref->key entry)))]
+                               (assoc entry :table_id table-id)))
+                           source-tables)
+        unresolved   (filter #(nil? (:table_id %)) resolved)]
     (when (seq unresolved)
-      (throw (ex-info (str "Tables not found: " (str/join ", " (map :table unresolved)))
+      (throw (ex-info (str "Tables not found: " (str/join ", " (map (fn [{:keys [schema table]}]
+                                                                      (if schema
+                                                                        (str schema "." table)
+                                                                        table))
+                                                                    unresolved)))
                       {:unresolved unresolved
                        :transform-message "Input table not found"})))
     resolved))
@@ -677,6 +710,17 @@
              {:alias (name alias) :table_id v}
              (assoc v :alias (name alias))))
          m)))
+
+(defn normalize-source-tables-structure
+  "Converts legacy map format to vec format if needed, otherwise passes through."
+  [st]
+  (if (map? st)
+    (source-tables-map->vec st)
+    st))
+
+(def keyword-type-dispatch
+  "Dispatch function for malli :multi schemas that dispatch on `(keyword (:type m))`."
+  (comp keyword :type))
 
 ;;; ------------------------------------------------- Timestamp Helpers -------------------------------------------------
 
@@ -698,7 +742,7 @@
                       {:temporal t})))))
 
 (defn utc-timestamp-string
-  "Convert the timestamp t to a string encoding the it in the system timezone."
+  "Convert the timestamp `t` to a UTC ISO-8601 string."
   [t]
   (-> t ->instant str))
 
@@ -708,6 +752,13 @@
   (-> run
       (u/update-some :start_time utc-timestamp-string)
       (u/update-some :end_time   utc-timestamp-string)))
+
+(defn present-run
+  "Prepare a transform run for an API response: localize its timestamps and drop internal-only fields."
+  [run]
+  (-> run
+      localize-run-timestamps
+      (dissoc :last_heartbeat)))
 
 ;;; ------------------------------------------------- Filter Transforms -------------------------------------------------
 
@@ -748,18 +799,11 @@
   (when-let [table-name (:name table)]
     (str/starts-with? (u/lower-case-en table-name) transform-temp-table-prefix)))
 
-(defn db-routing-enabled?
-  "Returns whether or not the given database is either a router or destination database"
-  [db-or-id]
-  (or (t2/exists? :model/DatabaseRouter :database_id (u/the-id db-or-id))
-      (some->> (:router-database-id db-or-id)
-               (t2/exists? :model/DatabaseRouter :database_id))))
-
 (defn throw-if-db-routing-enabled!
   "Throws if the database has routing enabled. Call before any driver operations to get a
    clear error message rather than a confusing driver-level failure."
   [transform database]
-  (when (db-routing-enabled? database)
+  (when (database-routing/db-routing-enabled? database)
     (throw (ex-info (i18n/tru "Failed to run the transform ({0}) because the database ({1}) has database routing turned on. Running transforms on databases with db routing enabled is not supported."
                               (:name transform)
                               (:name database))

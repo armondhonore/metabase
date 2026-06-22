@@ -19,12 +19,12 @@ interface Table {
   id: number;
 }
 
-describe("bulk table operations", () => {
+describe("bulk table operations", { viewportWidth: 1600 }, () => {
   beforeEach(() => {
     H.restore();
     H.resetSnowplow();
     cy.signInAsAdmin();
-    H.activateToken("bleeding-edge");
+    H.activateToken("pro-self-hosted");
     cy.intercept("POST", "/api/data-studio/table/sync-schema").as("syncSchema");
     cy.intercept("POST", "/api/data-studio/table/rescan-values").as(
       "rescanValues",
@@ -46,7 +46,7 @@ describe("bulk table operations", () => {
 
   it("syncing multiple tables", { tags: ["@external"] }, () => {
     H.restore("postgres-writable");
-    H.activateToken("bleeding-edge");
+    H.activateToken("pro-self-hosted");
     H.DataModel.visitDataStudio();
     TablePicker.getDatabase("Writable Postgres12").click();
     cy.wait("@getSchema").then(({ response }) => {
@@ -119,12 +119,14 @@ describe("bulk table operations", () => {
     { tags: ["@external"] },
     () => {
       H.restore("postgres-writable");
-      H.activateToken("bleeding-edge");
+      H.activateToken("pro-self-hosted");
       cy.signInAsAdmin();
       H.DataModel.visitDataStudio();
 
       cy.log("select multiple tables");
       TablePicker.getDatabase("Writable Postgres12").click();
+      // wait for the database's tables to load before selecting them
+      cy.wait("@getSchema");
       TablePicker.getTable("Orders").findByRole("checkbox").check();
       TablePicker.getTable("Products").findByRole("checkbox").check();
       TablePicker.getTable("Reviews").findByRole("checkbox").check();
@@ -163,7 +165,7 @@ describe("bulk table operations", () => {
 
   it("allows to edit attributes for tables", { tags: ["@external"] }, () => {
     H.restore("postgres-writable");
-    H.activateToken("bleeding-edge");
+    H.activateToken("pro-self-hosted");
     cy.signInAsAdmin();
     H.DataModel.visitDataStudio();
     TablePicker.getDatabase("Writable Postgres12").click();
@@ -216,7 +218,7 @@ describe("bulk table operations", () => {
     () => {
       beforeEach(() => {
         H.restore("postgres-writable");
-        H.activateToken("bleeding-edge");
+        H.activateToken("pro-self-hosted");
         H.createLibrary();
         cy.signInAsAdmin();
         H.resetTestTable({ type: "postgres", table: "multi_schema" });
@@ -291,7 +293,7 @@ describe("bulk table operations", () => {
 
   it("allows to edit attributes for db", { tags: ["@external"] }, () => {
     H.restore("postgres-writable");
-    H.activateToken("bleeding-edge");
+    H.activateToken("pro-self-hosted");
     H.createLibrary();
     cy.signInAsAdmin();
     H.DataModel.visitDataStudio();
@@ -315,7 +317,13 @@ describe("bulk table operations", () => {
     H.modal().findByText("Publish these tables").click();
     cy.wait("@publishTables");
 
+    // While the database is selected the row click only toggles its expansion, which
+    // races the post-publish re-render and can collapse it. Deselect, then expand.
+    TablePicker.getDatabase("Writable Postgres12")
+      .find('input[type="checkbox"]')
+      .uncheck();
     TablePicker.getDatabase("Writable Postgres12").click();
+    cy.wait("@getSchema");
 
     cy.findAllByTestId("tree-item")
       .filter('[data-type="table"]')
@@ -332,7 +340,7 @@ describe("bulk table operations", () => {
 
   it("allows to edit attributes for schema", { tags: ["@external"] }, () => {
     H.restore("postgres-writable");
-    H.activateToken("bleeding-edge");
+    H.activateToken("pro-self-hosted");
     H.resetTestTable({ type: "postgres", table: "many_schemas" });
     cy.signInAsAdmin();
     H.resyncDatabase({ dbId: WRITABLE_DB_ID, tableName: "Animals" });

@@ -5,7 +5,7 @@ import { t } from "ttag";
 import type { StaticChartProps } from "metabase/static-viz/components/StaticVisualization";
 import { sanitizeSvgForBatik } from "metabase/static-viz/lib/svg";
 import { registerEChartsModules } from "metabase/visualizations/echarts";
-import { getChartMeasurements } from "metabase/visualizations/echarts/cartesian/chart-measurements";
+import { getChartLayout } from "metabase/visualizations/echarts/cartesian/layout";
 import { getCartesianChartModel } from "metabase/visualizations/echarts/cartesian/model";
 import { getLegendItems } from "metabase/visualizations/echarts/cartesian/model/legend";
 import { getCartesianChartOption } from "metabase/visualizations/echarts/cartesian/option";
@@ -60,7 +60,7 @@ export const ComboChart = ({
       isReversed,
     });
 
-  const chartMeasurements = getChartMeasurements(
+  const chartLayout = getChartLayout(
     chartModel,
     settings,
     false,
@@ -71,11 +71,11 @@ export const ComboChart = ({
 
   const option = getCartesianChartOption(
     chartModel,
-    chartMeasurements,
+    chartLayout,
     null,
     [],
     settings,
-    WIDTH,
+    width,
     false,
     renderingContext,
   );
@@ -118,7 +118,7 @@ export const ComboChart = ({
               x={width / 2 - DATA_OUT_OF_RANGE_RECT.width / 2}
               y={totalHeight / 2 - DATA_OUT_OF_RANGE_RECT.height / 2}
               fill={renderingContext.getColor("background-primary")}
-              stroke={renderingContext.getColor("border")}
+              stroke={renderingContext.getColor("border-neutral")}
               strokeWidth="1"
               width={DATA_OUT_OF_RANGE_RECT.width}
               height={DATA_OUT_OF_RANGE_RECT.height}

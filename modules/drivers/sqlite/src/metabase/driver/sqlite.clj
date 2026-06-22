@@ -2,6 +2,7 @@
   (:refer-clojure :exclude [mapv])
   (:require
    [clojure.java.io :as io]
+   [clojure.java.jdbc :as jdbc]
    [clojure.math :as math]
    [clojure.set :as set]
    [clojure.string :as str]
@@ -46,6 +47,7 @@
                               :case-sensitivity-string-filter-options false
                               ;; Index sync is turned off across the application as it is not used ATM.
                               :index-info                             false
+                              :table-privileges                       true
                               :database-routing                       true
                               :describe-default-expr                  true
                               :describe-is-nullable                   true
@@ -130,6 +132,20 @@
                                   :from   [[(h2x/identifier :table table-name)]]
                                   :limit  1}))
 
+(defmethod sql-jdbc.sync/current-user-table-privileges :sqlite
+  [_driver conn-spec & _options]
+  ;; SQLite has no per-user privileges; allow SELECT on all tables and views
+  (let [rows (jdbc/query conn-spec ["SELECT name AS \"table\" FROM sqlite_master WHERE type IN ('table','view')"])]
+    (map (fn [{:keys [table]}]
+           {:role   nil
+            :schema nil
+            :table  table
+            :select true
+            :insert true
+            :update true
+            :delete true})
+         rows)))
+
 (defn- ->date [& args]
   (-> (into [:date] args)
       (h2x/with-database-type-info "date")))
@@ -151,7 +167,7 @@
 
 (defmethod sql.qp/date [:sqlite :second]
   [_driver _unit expr]
-  (if (= (h2x/database-type expr) "time")
+  (if (h2x/database-or-effective-type-isa? expr "time" :type/Time)
     (->time (strftime "%H:%M:%S" expr))
     (->datetime (strftime "%Y-%m-%d %H:%M:%S" expr))))
 
@@ -161,7 +177,7 @@
 
 (defmethod sql.qp/date [:sqlite :minute]
   [_driver _unit expr]
-  (if (= (h2x/database-type expr) "time")
+  (if (h2x/database-or-effective-type-isa? expr "time" :type/Time)
     (->time (strftime "%H:%M" expr))
     (->datetime (strftime "%Y-%m-%d %H:%M" expr))))
 
@@ -171,7 +187,7 @@
 
 (defmethod sql.qp/date [:sqlite :hour]
   [_driver _unit expr]
-  (if (= (h2x/database-type expr) "time")
+  (if (h2x/database-or-effective-type-isa? expr "time" :type/Time)
     (->time (strftime "%H:00" expr))
     (->datetime (strftime "%Y-%m-%d %H:00" expr))))
 
@@ -438,9 +454,9 @@
         month-of-year-diff (h2x/- (extract :month-of-year y) (extract :month-of-year x))
         total-month-diff   (h2x/+ month-of-year-diff (h2x/* year-diff 12))]
     (h2x/+ total-month-diff
-          ;; total-month-diff counts month boundaries not whole months, so we need to adjust
-          ;; if x<y but x>y in the month calendar then subtract one month
-          ;; if x>y but x<y in the month calendar then add one month
+           ;; total-month-diff counts month boundaries not whole months, so we need to adjust
+           ;; if x<y but x>y in the month calendar then subtract one month
+           ;; if x>y but x<y in the month calendar then add one month
            [:case
             [:and [:< x y] [:> (extract :day-of-month x) (extract :day-of-month y)]]
             -1
@@ -510,12 +526,17 @@
 (defn- sqlite-handle-timestamp
   [^ResultSet rs ^Integer i]
   (let [obj (.getObject rs i)]
-    (cond
-      ;; For strings, use our own parser which is more flexible than sqlite-jdbc's and handles timezones correctly
-      (instance? String obj) (u.date/parse obj)
-      ;; For other types, fallback to sqlite-jdbc's parser
-      ;; Even in DATE column, it is possible to put DATETIME, so always treat as DATETIME
-      (some? obj) (t/local-date-time (.getTimestamp rs i)))))
+    (try
+      (cond
+        ;; For strings, use our own parser which is more flexible than sqlite-jdbc's and handles timezones correctly
+        (instance? String obj) (u.date/parse obj)
+        ;; For other types, fallback to sqlite-jdbc's parser
+        ;; Even in DATE column, it is possible to put DATETIME, so always treat as DATETIME
+        (some? obj) (t/local-date-time (.getTimestamp rs i)))
+      (catch Exception _
+        ;; Just return the object as is if we are unable to parse it as a date.
+        ;; This can happen when there are non-date objects in the column (#71205).
+        obj))))
 
 (defmethod sql-jdbc.execute/read-column-thunk [:sqlite Types/DATE]
   [_ ^ResultSet rs _ ^Integer i]
@@ -532,4 +553,4 @@
   (sql.qp/->integer-with-round driver value))
 
 (defmethod driver/llm-sql-dialect-resource :sqlite [_]
-  "llm/prompts/dialects/sqlite.md")
+  "metabot/prompts/dialects/sqlite.md")

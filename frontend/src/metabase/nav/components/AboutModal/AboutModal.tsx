@@ -3,8 +3,7 @@ import _ from "underscore";
 
 import { LogoIcon } from "metabase/common/components/LogoIcon";
 import { useSetting } from "metabase/common/hooks";
-import { capitalize } from "metabase/lib/formatting";
-import { useSelector } from "metabase/lib/redux";
+import { useSelector } from "metabase/redux";
 import {
   getApplicationName,
   getIsWhiteLabeling,
@@ -19,6 +18,7 @@ import {
   Text,
   Title,
 } from "metabase/ui";
+import { capitalize } from "metabase/utils/formatting";
 import type { MetabaseInfo } from "metabase-types/api";
 
 export const AboutModal = ({
@@ -35,7 +35,7 @@ export const AboutModal = ({
   return (
     <Modal opened={opened} onClose={onClose} withCloseButton={false} size={475}>
       <Flex direction="column" align="center" pb="lg">
-        <Box c="brand" pb="md">
+        <Box c="core-brand" pb="md">
           <LogoIcon height={48} />
         </Box>
         <Stack gap={14} align="center">

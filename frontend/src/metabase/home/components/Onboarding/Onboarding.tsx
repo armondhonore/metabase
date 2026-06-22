@@ -15,11 +15,12 @@ import { OnboardingIllustration } from "metabase/common/components/OnboardingIll
 import { useSetting, useTempStorage } from "metabase/common/hooks";
 import CS from "metabase/css/core/index.css";
 import { getIsXrayEnabled } from "metabase/home/selectors";
-import { useSelector } from "metabase/lib/redux";
-import * as Urls from "metabase/lib/urls";
 import { useHelpLink } from "metabase/nav/components/AppSwitcher/useHelpLink";
+import { useSelector } from "metabase/redux";
+import type { ChecklistItemValue } from "metabase/redux/store";
 import {
   getDocsUrl,
+  getIsHosted,
   getIsPaidPlan,
   getSetting,
 } from "metabase/selectors/settings";
@@ -28,7 +29,6 @@ import {
   getApplicationName,
   getShowMetabaseLinks,
 } from "metabase/selectors/whitelabel";
-import { getIsHosted } from "metabase/setup/selectors";
 import {
   Accordion,
   Box,
@@ -40,13 +40,13 @@ import {
   Title,
   rem,
 } from "metabase/ui";
+import * as Urls from "metabase/urls";
 
 import S from "./Onboarding.module.css";
 import {
   trackChecklistItemCTAClicked,
   trackChecklistItemExpanded,
 } from "./analytics";
-import type { ChecklistItemValue } from "./types";
 
 export const Onboarding = () => {
   const applicationName = useSelector(getApplicationName);
@@ -473,7 +473,7 @@ export const Onboarding = () => {
                           t`dashboard with tabs`
                         )
                       } and add text, link, and iframe cards.`}</li>
-                      <li>{jt`Add ${(<b key="filters">{t`filters`}</b>)} to dashboards and connect them to fields on questions to narrow the results.`}</li>
+                      <li>{jt`Add ${<b key="filters">{t`filters`}</b>} to dashboards and connect them to fields on questions to narrow the results.`}</li>
                       <li>{t`Drill-through charts on your dashboard to see different groupings or individual records.`}</li>
                     </ul>
                   </Text>
@@ -523,7 +523,7 @@ export const Onboarding = () => {
                         <Link
                           className={CS.link}
                           key="subscription-slack"
-                          to="/admin/settings/notifications"
+                          to="/admin/settings/slack"
                         >{t`Slack`}</Link>
                       )}.`}
                     </Text>
@@ -536,14 +536,14 @@ export const Onboarding = () => {
                         className={S.inlineIcon}
                       />
                     )} ${(
-                      <b key="sharing">{t`Sharing`}</b>
+                      <b key="sharing">{t`Share`}</b>
                     )} icon on the top bar, then click on ${(
                       <Icon
                         key="subscription-icon"
                         name="subscription"
                         className={S.inlineIcon}
                       />
-                    )} ${(<b key="subscriptions">{t`Subscriptions`}</b>)}.`}
+                    )} ${<b key="subscriptions">{t`Subscriptions`}</b>}.`}
                   </Text>
                   {isAdmin && exampleDashboardId && (
                     <Box data-testid="subscription-cta">
@@ -587,7 +587,7 @@ export const Onboarding = () => {
                         <Link
                           className={CS.link}
                           key="alert-slack"
-                          to="/admin/settings/notifications"
+                          to="/admin/settings/slack"
                         >{t`Slack`}</Link>
                       )}.`}
                     </Text>
@@ -605,7 +605,7 @@ export const Onboarding = () => {
                         key="alert-icon"
                         name="alert"
                       />
-                    )} ${(<b key="create-alert">{t`Create an alert`}</b>)}.`}
+                    )} ${<b key="create-alert">{t`Create an alert`}</b>}.`}
                   </Text>
                   <Text>
                     {t`There are three kinds of things you can get alerted about in ${applicationName}:`}

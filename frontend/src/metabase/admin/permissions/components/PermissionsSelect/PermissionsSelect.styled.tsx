@@ -2,8 +2,8 @@
 import styled from "@emotion/styled";
 import { forwardRef } from "react";
 
-import { lighten } from "metabase/lib/colors";
 import { Icon, type IconProps } from "metabase/ui";
+import { lighten } from "metabase/ui/colors";
 import { color } from "metabase/ui/utils/colors";
 
 import { PermissionsSelectOption } from "./PermissionsSelectOption";
@@ -19,7 +19,7 @@ export const SelectedOption = styled(PermissionsSelectOption)`
   transition: color 200ms;
 
   &:hover {
-    color: var(--mb-color-filter);
+    color: var(--mb-color-core-filter);
   }
 `;
 
@@ -39,7 +39,7 @@ export const OptionsListItem = styled.li`
 `;
 
 export const ActionsList = styled(OptionsList)`
-  border-top: 1px solid var(--mb-color-border);
+  border-top: 1px solid var(--mb-color-border-neutral);
 `;
 
 export const ToggleContainer = styled.div`

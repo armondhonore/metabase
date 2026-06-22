@@ -3,9 +3,10 @@ import { Link } from "react-router";
 import { t } from "ttag";
 
 import { EditableText } from "metabase/common/components/EditableText";
-import { useSelector } from "metabase/lib/redux";
+import { UpsellGem } from "metabase/common/components/upsells/components/UpsellGem";
+import { MetabotDataStudioButton } from "metabase/metabot/components/MetabotDataStudioButton";
 import { AppSwitcher } from "metabase/nav/components/AppSwitcher";
-import { PLUGIN_METABOT } from "metabase/plugins";
+import { useSelector } from "metabase/redux";
 import { getLocation } from "metabase/selectors/routing";
 import {
   Box,
@@ -13,11 +14,11 @@ import {
   FixedSizeIcon,
   Flex,
   Group,
-  type IconName,
   Stack,
   type StackProps,
   Tooltip,
 } from "metabase/ui";
+import type { IconName } from "metabase-types/api";
 
 import S from "./PaneHeader.module.css";
 import type { PaneHeaderTab } from "./types";
@@ -30,6 +31,7 @@ export interface PaneHeaderProps extends Omit<StackProps, "title"> {
   actions?: ReactNode;
   breadcrumbs: ReactNode;
   showMetabotButton?: boolean;
+  showAppSwitcher?: boolean;
 }
 
 export const PaneHeader = ({
@@ -41,28 +43,30 @@ export const PaneHeader = ({
   actions,
   breadcrumbs,
   showMetabotButton,
+  showAppSwitcher = true,
   ...rest
 }: PaneHeaderProps) => {
   return (
     <Stack gap={0} pt="xs" {...rest}>
-      <Flex mb="lg" mt="md" w="100%">
+      <Flex mb="lg" mt="md" w="100%" h="xl">
         {breadcrumbs}
 
-        <Group ml="auto" gap="md">
-          {showMetabotButton && <PLUGIN_METABOT.MetabotDataStudioButton />}
-          <AppSwitcher className={S.ProfileLink} />
+        <Group ml="auto" gap="md" className={S.ButtonGroup}>
+          {showMetabotButton && <MetabotDataStudioButton />}
+          {showAppSwitcher && <AppSwitcher />}
         </Group>
       </Flex>
       <Group
         className={className}
         gap="sm"
         justify="space-between"
+        align="flex-start"
         wrap="nowrap"
       >
         <Stack gap="md">
           {title && (
             <Group align="center" gap="sm" wrap="nowrap">
-              {icon && <FixedSizeIcon name={icon} c="brand" size={20} />}
+              {icon && <FixedSizeIcon name={icon} c="core-brand" size={20} />}
               {title}
               {menu}
             </Group>
@@ -118,7 +122,7 @@ export function PaneHeaderInput({
       fz="h3"
       lh="h3"
       px={isOptional ? "xs" : undefined}
-      bd={isOptional ? "1px solid var(--mb-color-border)" : undefined}
+      bd={isOptional ? "1px solid var(--mb-color-border-neutral)" : undefined}
       isOptional={isOptional}
       isDisabled={readOnly}
       data-testid={dataTestId}
@@ -141,7 +145,7 @@ export function PaneHeaderTabs({ tabs, withBackground }: PaneHeaderTabsProps) {
 
   return (
     <Group gap="sm">
-      {tabs.map(({ label, to, icon, isSelected }) => {
+      {tabs.map(({ label, to, icon, isGated, isSelected }) => {
         const selected =
           typeof isSelected === "function"
             ? isSelected(pathname)
@@ -153,10 +157,11 @@ export function PaneHeaderTabs({ tabs, withBackground }: PaneHeaderTabsProps) {
             to={to}
             size="sm"
             radius="xl"
-            c={selected ? "brand" : undefined}
+            c={selected ? "core-brand" : undefined}
             bg={selected ? "background-selected" : backgroundColor}
             bd="none"
             leftSection={icon != null ? <FixedSizeIcon name={icon} /> : null}
+            rightSection={isGated ? <UpsellGem.New size={14} /> : null}
           >
             {label}
           </Button>

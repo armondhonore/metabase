@@ -1,24 +1,26 @@
 (ns ^:mb/driver-tests metabase.transforms-rest.api.transform-test
   "Tests for /api/transform endpoints."
+  {:clj-kondo/config '{:linters {:deprecated-var {:exclude {metabase.test.data/mbql-query {:namespaces [metabase.transforms-rest.api.transform-test]}}}}}}
   (:require
    [clojure.test :refer :all]
    [medley.core :as m]
    [metabase.driver :as driver]
+   [metabase.driver.util :as driver.u]
    [metabase.lib.core :as lib]
    [metabase.lib.metadata :as lib.metadata]
-   [metabase.models.transforms.transform :as transform.model]
    [metabase.permissions.core :as perms]
    [metabase.permissions.models.permissions-group :as perms-group]
-   [metabase.query-processor :as qp]
+   [metabase.query-processor.test :as qp]
    [metabase.search.test-util :as search.tu]
    [metabase.test :as mt]
    [metabase.transforms-base.util :as transforms-base.u]
    [metabase.transforms-rest.api.transform]
-   [metabase.transforms.crud]
+   [metabase.transforms.models.transform :as transform.model]
    [metabase.transforms.query-test-util :as query-test-util]
    [metabase.transforms.test-dataset :as transforms-dataset]
    [metabase.transforms.test-util :refer [get-test-schema
                                           parse-instant
+                                          seconds-from-now-ns
                                           utc-timestamp
                                           with-transform-cleanup!]]
    [metabase.util :as u]
@@ -92,6 +94,59 @@
                 (testing "Response hydrates owner"
                   (is (map? (:owner response)))
                   (is (= lucky-id (get-in response [:owner :id]))))))))))))
+
+(deftest update-transform-without-schema-test
+  (testing "Updating a transform to clear its schema is rejected on schemas-supporting databases"
+    (mt/with-premium-features #{}
+      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
+        (mt/dataset transforms-dataset/transforms-test
+          (when (driver.u/supports? driver/*driver* :schemas (mt/db))
+            (with-transform-cleanup! [table-name "update_schema_products"]
+              (let [query     (make-query "Gadget")
+                    schema    (get-test-schema)
+                    created   (mt/user-http-request :crowberto :post 200 "transform"
+                                                    {:name   "Update Schema Products"
+                                                     :source {:type  "query"
+                                                              :query query}
+                                                     :target {:type   "table"
+                                                              :schema schema
+                                                              :name   table-name}})
+                    transform-id (:id created)]
+                (testing "PUT with a nil schema in target is rejected"
+                  (mt/user-http-request :crowberto :put 400
+                                        (format "transform/%s" transform-id)
+                                        {:target {:type   "table"
+                                                  :schema nil
+                                                  :name   table-name}}))
+                (testing "PUT with a non-blank schema still succeeds"
+                  (let [updated (mt/user-http-request :crowberto :put 200
+                                                      (format "transform/%s" transform-id)
+                                                      {:name "Renamed"})]
+                    (is (= "Renamed" (:name updated)))))))))))))
+
+(deftest create-transform-without-schema-test
+  (testing "Creating a transform without a schema is rejected on databases that support schemas, and allowed on those that don't"
+    (mt/with-premium-features #{}
+      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
+        (mt/dataset transforms-dataset/transforms-test
+          (mt/with-data-analyst-role! (mt/user->id :lucky)
+            (mt/with-db-perm-for-group! (perms-group/all-users) (mt/id) :perms/transforms :yes
+              (with-transform-cleanup! [table-name "no_schema_products"]
+                (let [query   (make-query "Gadget")
+                      request (fn [schema]
+                                {:name   "No Schema Products"
+                                 :source {:type  "query"
+                                          :query query}
+                                 :target {:type   "table"
+                                          :schema schema
+                                          :name   table-name}})]
+                  (if (driver.u/supports? driver/*driver* :schemas (mt/db))
+                    (testing "nil schema is rejected with 400 on schemas-supporting driver"
+                      (let [response (mt/user-http-request :lucky :post 400 "transform" (request nil))]
+                        (is (nil? (:id response)))))
+                    (testing "nil schema is allowed on non-schemas drivers"
+                      (let [response (mt/user-http-request :lucky :post 200 "transform" (request nil))]
+                        (is (some? (:id response)))))))))))))))
 
 (deftest create-transform-with-param-test
   (mt/with-premium-features #{}
@@ -442,6 +497,27 @@
                                                      (format "transform/%d/run" (:id created)))]
                   (is (= "Transform run started" (:message response))))))))))))
 
+(deftest run-transform-permission-test
+  (mt/with-premium-features #{}
+    (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
+      (testing "POST /transform/:id/run requires only read permission, not write"
+        (mt/dataset transforms-dataset/transforms-test
+          (mt/with-data-analyst-role! (mt/user->id :lucky)
+            (with-transform-cleanup! [table-name "test_read_run"]
+              (mt/with-temp [:model/Transform transform {:name   "Test Read Run Transform"
+                                                         :source {:type  "query"
+                                                                  :query (make-query "Gadget")}
+                                                         :target {:type   "table"
+                                                                  :schema (get-test-schema)
+                                                                  :name   table-name}}]
+                (testing "modifying the transform is forbidden (no write permission)"
+                  (mt/user-http-request :lucky :put 403 (format "transform/%d" (:id transform))
+                                        {:name "Renamed"}))
+                (testing "running the transform succeeds (only read permission required)"
+                  (is (= "Transform run started"
+                         (:message (mt/user-http-request :lucky :post 202
+                                                         (format "transform/%d/run" (:id transform)))))))))))))))
+
 (deftest list-transforms-test
   (mt/with-premium-features #{}
     (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
@@ -572,7 +648,8 @@
       (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
         (mt/with-temp [:model/Table {table :id} {:schema "public", :name "orders_2"}
                        :model/Field _           {:table_id table, :name "foo"}
-                       :model/Transform parent  (->transform "transform1" (mt/mbql-query orders))
+                       :model/Transform parent  (-> (->transform "transform1" (mt/mbql-query orders))
+                                                    (assoc :target_table_id table))
                        :model/Transform child   (-> (->transform "transform2" (mt/mbql-query nil {:source-table table}))
                                                     (assoc-in [:target :name] "orders_3"))]
           (let [deps-resp (mt/user-http-request :lucky :get 200 (format "transform/%s/dependencies" (:id child)))]
@@ -687,12 +764,12 @@
   (mt/with-db-perm-for-group! (perms-group/all-users) (mt/id) :perms/transforms :yes
     (mt/with-data-analyst-role! (mt/user->id :lucky)
       (let [resp      (mt/user-http-request :lucky :post 202 (format "transform/%s/run" transform-id))
-            timeout-s 10 ; 10 seconds is our timeout to finish execution and sync
-            limit     (+ (System/currentTimeMillis) (* timeout-s 1000))]
+            timeout-s 20 ; 20 seconds is our timeout to finish execution and sync
+            deadline  (seconds-from-now-ns timeout-s)]
         (is (=? {:message "Transform run started"}
                 resp))
         (loop []
-          (when (> (System/currentTimeMillis) limit)
+          (when (> (System/nanoTime) deadline)
             (throw (ex-info (str "Transform run timed out after " timeout-s " seconds") {})))
           (let [resp   (mt/user-http-request :lucky :get 200 (format "transform/%s" transform-id))
                 status (some-> resp :last_run :status keyword)]
@@ -721,7 +798,6 @@
     (when-not table
       (throw (ex-info (str "Table not found in metadata: " table-name)
                       {:table-name table-name})))
-
     ;; Build a query for the table
     (let [base-query      (lib/query mp table)
           ;; Find the category column
@@ -1180,7 +1256,7 @@
                                           :query {:database (mt/id)
                                                   :type     "native"
                                                   :native   {:query "SELECT 1"}}}
-                                 :target {:type "table" :name "test_table"}})
+                                 :target {:type "table" :name (mt/random-name)}})
           (mt/user-http-request :rasta :put 403 (str "transform/" (:id transform))
                                 {:name "Updated"})
           (mt/user-http-request :rasta :delete 403 (str "transform/" (:id transform))))
@@ -1188,94 +1264,6 @@
           (mt/with-data-analyst-role! (mt/user->id :lucky)
             (mt/user-http-request :lucky :get 200 "transform")
             (mt/user-http-request :lucky :get 200 (str "transform/" (:id transform)))))))))
-
-(defmethod driver/database-supports? [::driver/driver ::extract-columns-from-query]
-  [_driver _feature _database]
-  true)
-
-(doseq [driver [:clickhouse :redshift :bigquery-cloud-sdk :snowflake]]
-  (defmethod driver/database-supports? [driver ::extract-columns-from-query]
-    [_driver _feature _database]
-    false))
-
-(deftest ^:parallel extract-columns-from-query-test
-  (mt/with-premium-features #{}
-    (testing "POST /api/transform/extract-columns"
-      (mt/test-drivers (mt/normal-driver-select {:+features [:transforms/table
-                                                             ::extract-columns-from-query]})
-        (mt/dataset transforms-dataset/transforms-test
-          (letfn [(make-native-query [sql]
-                    {:lib/type :mbql/query
-                     :database (mt/id)
-                     :stages [{:lib/type :mbql.stage/native
-                               :native sql}]})]
-            (testing "Successfully extracts columns from a simple SELECT query"
-              (let [response (mt/user-http-request :crowberto :post 200 "transform/extract-columns"
-                                                   {:query (make-native-query "SELECT id, name, category, price FROM transforms_products")})]
-                (is (= ["id" "price"] (:columns response))
-                    "Should only return numeric (id, price) columns, filtering out text columns (name, category)")))
-            (testing "Returns nil for invalid SQL"
-              (let [response (mt/user-http-request :crowberto :post 200 "transform/extract-columns"
-                                                   {:query (make-native-query "SELECT * FORM invalid_table")})]
-                (is (nil? (:columns response)))))
-            (testing "Extracts columns from query with aliases"
-              (let [response (mt/user-http-request :crowberto :post 200 "transform/extract-columns"
-                                                   {:query (make-native-query "SELECT id AS product_id, name AS product_name FROM transforms_products")})]
-                (is (= ["product_id"] (:columns response))
-                    "Should only return numeric column (id), filtering out text column (name)")))
-            (testing "Filters columns by type - only returns numeric and temporal columns"
-              (let [response (mt/user-http-request :crowberto :post 200 "transform/extract-columns"
-                                                   {:query (make-native-query "SELECT id, name, category, price, created_at FROM transforms_products")})]
-                (is (= ["id" "price" "created_at"] (:columns response))
-                    "Should return numeric (id, price) and temporal (created_at) columns, filtering out text columns (name, category)")))
-            (testing "Requires superuser permissions"
-              (is (= "You don't have permissions to do that."
-                     (mt/user-http-request :rasta :post 403 "transform/extract-columns"
-                                           {:query (make-native-query "SELECT * FROM transforms_products")}))))
-            (testing "Returns 404 for non-existent database"
-              (is (= "Not found."
-                     (mt/user-http-request :crowberto :post 404 "transform/extract-columns"
-                                           {:query {:lib/type :mbql/query
-                                                    :database 999999
-                                                    :stages [{:lib/type :mbql.stage/native
-                                                              :native "SELECT * FROM transforms_products"}]}}))))))))))
-
-(deftest ^:parallel is-simple-query-test
-  (mt/with-premium-features #{}
-    (testing "POST /api/transform/is-simple-query"
-      (testing "Returns true for simple SELECT queries"
-        (let [response (mt/user-http-request :crowberto :post 200 "transform/is-simple-query"
-                                             {:query "SELECT id, name FROM products"})]
-          (is (true? (:is_simple response)))
-          (is (nil? (:reason response)))))
-      (testing "Returns true for simple SELECT with WHERE clause"
-        (let [response (mt/user-http-request :crowberto :post 200 "transform/is-simple-query"
-                                             {:query "SELECT id, name FROM products WHERE category = 'Electronics'"})]
-          (is (true? (:is_simple response)))))
-      (testing "Returns true for simple SELECT with JOIN"
-        (let [response (mt/user-http-request :crowberto :post 200 "transform/is-simple-query"
-                                             {:query "SELECT p.id, p.name, c.name FROM products p JOIN categories c ON p.category_id = c.id"})]
-          (is (true? (:is_simple response)))))
-      (testing "Returns false for query with LIMIT"
-        (let [response (mt/user-http-request :crowberto :post 200 "transform/is-simple-query"
-                                             {:query "SELECT id, name FROM products LIMIT 10"})]
-          (is (false? (:is_simple response)))
-          (is (= "Contains a LIMIT" (:reason response)))))
-      (testing "Returns false for query with OFFSET"
-        (let [response (mt/user-http-request :crowberto :post 200 "transform/is-simple-query"
-                                             {:query "SELECT id, name FROM products OFFSET 5"})]
-          (is (false? (:is_simple response)))
-          (is (= "Contains an OFFSET" (:reason response)))))
-      (testing "Returns false for query with LIMIT and OFFSET"
-        (let [response (mt/user-http-request :crowberto :post 200 "transform/is-simple-query"
-                                             {:query "SELECT id, name FROM products LIMIT 10 OFFSET 5"})]
-          (is (false? (:is_simple response)))
-          (is (= "Contains a LIMIT" (:reason response)))))
-      (testing "Returns false for query with CTE"
-        (let [response (mt/user-http-request :crowberto :post 200 "transform/is-simple-query"
-                                             {:query "WITH category_counts AS (SELECT category, COUNT(*) as cnt FROM products GROUP BY category) SELECT * FROM category_counts"})]
-          (is (false? (:is_simple response)))
-          (is (= "Contains a CTE" (:reason response))))))))
 
 ;;; ------------------------------------------------------------
 ;;; User Attribution Tests
@@ -1334,26 +1322,22 @@
               (is (= 1 (count items)))
               (is (= "transform" (:model (first items))))
               (is (= "Test Transform" (:name (first items)))))
-
             ;; Test 2: Transform appears when filtered by models=transform
             (let [items (:data (mt/user-http-request :lucky :get 200
                                                      (format "collection/%d/items" collection-id)
                                                      :models "transform"))]
               (is (= 1 (count items)))
               (is (= transform-id (:id (first items)))))
-
             ;; Test 3: Transform NOT returned when filtering for other models only
             (let [items (:data (mt/user-http-request :lucky :get 200
                                                      (format "collection/%d/items" collection-id)
                                                      :models "card"))]
               (is (empty? items)))
-
             ;; Test 4: Non-analysts users don't see transforms
             (perms/grant-collection-read-permissions! (perms/all-users-group) collection-id)
             (let [items (:data (mt/user-http-request :rasta :get 200
                                                      (format "collection/%d/items" collection-id)))]
               (is (empty? items)))
-
             ;; Test 5: Admins see transforms
             (let [items (:data (mt/user-http-request :crowberto :get 200
                                                      (format "collection/%d/items" collection-id)))]
@@ -1410,7 +1394,7 @@
                                                                         :type "native"
                                                                         :native {:query "SELECT 1"}}}
                                                        :target {:type "table"
-                                                                :name "test_table"}}
+                                                                :name (mt/random-name)}}
                            :model/TransformTag tag1 {:name "update-tag-1"}
                            :model/TransformTag tag2 {:name "update-tag-2"}
                            :model/TransformTag tag3 {:name "update-tag-3"}]
@@ -1509,14 +1493,11 @@
                 (try
                   ;; Add both tags to transform
                   (transform.model/update-transform-tags! (:id transform) [(:id tag1) (:id tag2)])
-
                   ;; Verify tags are associated
                   (let [fetched (mt/user-http-request :lucky :get 200 (str "transform/" (:id transform)))]
                     (is (= (set [(:id tag1) (:id tag2)]) (set (:tag_ids fetched)))))
-
                   ;; Delete tag1
                   (mt/user-http-request :lucky :delete 204 (str "transform-tag/" (:id tag1)))
-
                   ;; Verify tag1 is removed but tag2 remains
                   (let [fetched (mt/user-http-request :lucky :get 200 (str "transform/" (:id transform)))]
                     (is (= [(:id tag2)] (vec (:tag_ids fetched)))))
@@ -1532,7 +1513,6 @@
             (mt/with-temp [:model/TransformTag tag1 {:name "order-tag-1"}
                            :model/TransformTag tag2 {:name "order-tag-2"}
                            :model/TransformTag tag3 {:name "order-tag-3"}]
-
               (let [schema (t2/select-one-fn :schema :model/Table :db_id (mt/id) :active true)]
                 (testing "Creating transform with specific tag order preserves that order"
                   (let [transform-request (-> (merge (mt/with-temp-defaults :model/Transform)
@@ -1584,7 +1564,6 @@
               (is (= "transform" (:model (first items))))
               (is (= "Root Transform" (:name (first items))))))
           (testing "Transform appears when filtered by models=trans form"
-
             (let [items (:data (mt/user-http-request :crowberto :get 200
                                                      "collection/root/items"
                                                      :namespace "transforms"
@@ -1640,12 +1619,13 @@
             (is (= ["collection"] (:here child-coll)))
             (is (= ["transform"] (:below child-coll)))))))))
 
-(deftest native-incremental-column-type-validated-on-create-test
+(deftest incremental-column-type-validated-on-create-test
   (mt/with-premium-features #{}
-    (testing "POST /api/transform column type validation"
-      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table ::extract-columns-from-query)
+    (testing "POST /api/transform column type validation with checkpoint-filter-field-id"
+      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
         (mt/dataset transforms-dataset/transforms-test
-          (let [schema (get-test-schema)]
+          (let [schema (get-test-schema)
+                name-field-id (t2/select-one-pk :model/Field :name "name" :table_id (mt/id :transforms_products))]
             (testing "Rejects unsupported checkpoint column type (text)"
               (let [response (mt/user-http-request :crowberto :post 400 "transform"
                                                    {:name "Invalid Incremental Transform"
@@ -1653,20 +1633,21 @@
                                                              :query (lib/native-query (mt/metadata-provider)
                                                                                       "SELECT id, name, category, price FROM transforms_products")
                                                              :source-incremental-strategy {:type "checkpoint"
-                                                                                           :checkpoint-filter "name"}}
+                                                                                           :checkpoint-filter-field-id name-field-id}}
                                                     :target {:type "table-incremental"
                                                              :schema schema
                                                              :name "invalid_incremental"
                                                              :target-incremental-strategy {:type "append"}}})]
                 (is (string? response))
-                (is (re-find #"Only numeric and temporal" response))))))))))
+                (is (re-find #"unsupported type" response))))))))))
 
-(deftest native-incremental-column-type-validated-on-update-test
+(deftest incremental-column-type-validated-on-update-test
   (mt/with-premium-features #{}
-    (testing "PUT /api/transform column type validation"
-      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table ::extract-columns-from-query)
+    (testing "PUT /api/transform column type validation with checkpoint-filter-field-id"
+      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
         (mt/dataset transforms-dataset/transforms-test
-          (let [schema (get-test-schema)]
+          (let [schema (get-test-schema)
+                category-field-id (t2/select-one-pk :model/Field :name "category" :table_id (mt/id :transforms_products))]
             (with-transform-cleanup! [table-name "update_incremental_test"]
               (let [;; Create a non-incremental transform first
                     created (mt/user-http-request :crowberto :post 200 "transform"
@@ -1684,60 +1665,143 @@
                                                                  :query (lib/native-query (mt/metadata-provider)
                                                                                           "SELECT id, name, category FROM transforms_products")
                                                                  :source-incremental-strategy {:type "checkpoint"
-                                                                                               :checkpoint-filter "category"}}
+                                                                                               :checkpoint-filter-field-id category-field-id}}
                                                         :target {:type "table-incremental"
                                                                  :schema schema
                                                                  :name table-name
                                                                  :target-incremental-strategy {:type "append"}}})]
                     (is (string? response))
-                    (is (re-find #"Only numeric and temporal" response))))))))))))
+                    (is (re-find #"unsupported type" response))))))))))))
 
-(deftest mbql-incremental-column-type-validated-on-create-test
-  (mt/with-premium-features #{}
-    (testing "MBQL query with checkpoint-filter-unique-key - checkpoint column type validation"
-      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table ::extract-columns-from-query)
+(deftest update-tag-ids-with-stale-checkpoint-field-test
+  (testing "Updating only tag_ids succeeds even when the checkpoint field has since been deleted (GDGT-2410)"
+    (mt/with-premium-features #{}
+      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
         (mt/dataset transforms-dataset/transforms-test
           (let [schema (get-test-schema)]
-            (testing "Rejects unsupported checkpoint column type (text)"
-              (let [query (mt/mbql-query transforms_products)
-                    response (mt/user-http-request :crowberto :post 400 "transform"
-                                                   {:name "Invalid MBQL Incremental"
-                                                    :source {:type "query"
-                                                             :query query
+            (with-transform-cleanup! [table-name "stale_checkpoint_test"]
+              ;; Insert directly to simulate a legacy broken transform whose checkpoint field was
+              ;; later deleted (e.g. its source table was re-synced), as happened with production
+              ;; transform 2344. A non-existent field id is equivalent to a deleted field: the
+              ;; validator's (select-one :model/Field id) returns nil either way. Such transforms
+              ;; predate the table-tag/checkpoint validation and can no longer be created via the API.
+              (mt/with-temp [:model/TransformTag {tag-id :id} {:name "stale-checkpoint-tag"}
+                             :model/Transform {transform-id :id}
+                             {:name   "Stale Checkpoint Transform"
+                              :source {:type  "query"
+                                       :query (lib/native-query (mt/metadata-provider)
+                                                                "SELECT id, name, category FROM transforms_products")
+                                       :source-incremental-strategy {:type "checkpoint"
+                                                                     :checkpoint-filter-field-id Integer/MAX_VALUE}}
+                              :target {:type "table-incremental"
+                                       :schema schema
+                                       :name table-name
+                                       :target-incremental-strategy {:type "append"}}}]
+                (transform.model/update-transform-tags! transform-id [tag-id])
+                (testing "removing the tag (tag_ids-only update) should not re-validate the stale checkpoint field"
+                  (let [updated (mt/user-http-request :crowberto :put 200
+                                                      (format "transform/%d" transform-id)
+                                                      {:tag_ids []})]
+                    (is (= [] (:tag_ids updated)))))))))))))
+
+(defn- native-query-with-table-tag
+  "Build a native query map with a `source_table` table template tag referring to `table-id`."
+  [sql table-id]
+  {:database (mt/id)
+   :type     :native
+   :native   {:query         sql
+              :template-tags {"source_table" {:id           "source_table"
+                                              :name         "source_table"
+                                              :display-name "Source Table"
+                                              :type         "table"
+                                              :table-id     table-id
+                                              :required     true}}}})
+
+(deftest incremental-table-tag-validated-on-create-test
+  (mt/with-premium-features #{}
+    (testing "POST /api/transform rejects a table-incremental native query with no table template tag (GDGT-2524)"
+      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
+        (mt/dataset transforms-dataset/transforms-test
+          (let [schema      (get-test-schema)
+                id-field-id (mt/id :transforms_products :id)]
+            (testing "with a checkpoint field selected"
+              (let [response (mt/user-http-request :crowberto :post 400 "transform"
+                                                   {:name   "No Table Tag"
+                                                    :source {:type  "query"
+                                                             :query (lib/native-query (mt/metadata-provider)
+                                                                                      "SELECT id, name FROM transforms_products")
                                                              :source-incremental-strategy {:type "checkpoint"
-                                                                                           :checkpoint-filter-unique-key "column-unique-key-v1$name"}}
+                                                                                           :checkpoint-filter-field-id id-field-id}}
                                                     :target {:type "table-incremental"
                                                              :schema schema
-                                                             :name "invalid_mbql_incremental"
+                                                             :name "no_table_tag"
                                                              :target-incremental-strategy {:type "append"}}})]
                 (is (string? response))
-                (is (re-find #"not supported" response))))))))))
+                (is (re-find #"requires a table variable" response))))
+            (testing "even without a checkpoint field selected"
+              (let [response (mt/user-http-request :crowberto :post 400 "transform"
+                                                   {:name   "No Table Tag No Checkpoint"
+                                                    :source {:type  "query"
+                                                             :query (lib/native-query (mt/metadata-provider)
+                                                                                      "SELECT id, name FROM transforms_products")}
+                                                    :target {:type "table-incremental"
+                                                             :schema schema
+                                                             :name "no_table_tag_no_checkpoint"
+                                                             :target-incremental-strategy {:type "append"}}})]
+                (is (string? response))
+                (is (re-find #"requires a table variable" response))))))))))
 
-(deftest native-incremental-column-validation-when-not-extractable-test
+(deftest incremental-table-tag-validated-on-update-test
   (mt/with-premium-features #{}
-    (testing "Native query checkpoint column validation with text input fallback"
-      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table ::extract-columns-from-query)
+    (testing "PUT /api/transform rejects removing the table tag from an incremental transform (GDGT-2524)"
+      (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
         (mt/dataset transforms-dataset/transforms-test
-          (let [schema (get-test-schema)]
-            (testing "Accepts any column if they were not extractable"
-              (with-transform-cleanup! [table-name "fallback_test_unextracted"]
-                (with-redefs [metabase.transforms.crud/extract-all-columns-from-query
-                              ;; simulate lack of driver support for extraction
-                              (fn [_driver _database-id _query] nil)]
-                  (let [response (mt/user-http-request :crowberto :post 200 "transform"
-                                                       {:name "Unextracted Column - Text Input Fallback"
-                                                        :source {:type "query"
+          (let [schema      (get-test-schema)
+                id-field-id (mt/id :transforms_products :id)]
+            (testing "removing the table tag from the source query of an existing incremental transform"
+              (with-transform-cleanup! [table-name "remove_table_tag_test"]
+                (mt/with-temp [:model/Transform {transform-id :id}
+                               {:name   "Has Table Tag"
+                                :source {:type  "query"
+                                         :query (native-query-with-table-tag
+                                                 "SELECT id, name FROM {{source_table}}"
+                                                 (mt/id :transforms_products))
+                                         :source-incremental-strategy {:type "checkpoint"
+                                                                       :checkpoint-filter-field-id id-field-id}}
+                                :target {:type "table-incremental"
+                                         :schema schema
+                                         :name table-name
+                                         :target-incremental-strategy {:type "append"}}}]
+                  (let [response (mt/user-http-request :crowberto :put 400
+                                                       (format "transform/%d" transform-id)
+                                                       {:source {:type  "query"
                                                                  :query (lib/native-query (mt/metadata-provider)
-                                                                                          "SELECT id, name, created_at FROM transforms_products")
+                                                                                          "SELECT id, name FROM transforms_products")
                                                                  :source-incremental-strategy {:type "checkpoint"
-                                                                                               ;; created_at is in the query but not in our stubbed extraction
-                                                                                               :checkpoint-filter "created_at"}}
+                                                                                               :checkpoint-filter-field-id id-field-id}}})]
+                    (is (string? response))
+                    (is (re-find #"requires a table variable" response))))))
+            (testing "switching a non-incremental transform to incremental without a table tag"
+              (with-transform-cleanup! [table-name "switch_no_tag_test"]
+                (mt/with-temp [:model/Transform {transform-id :id}
+                               {:name   "Plain Transform"
+                                :source {:type  "query"
+                                         :query (lib/native-query (mt/metadata-provider)
+                                                                  "SELECT id, name FROM transforms_products")}
+                                :target {:type "table" :schema schema :name table-name}}]
+                  (let [response (mt/user-http-request :crowberto :put 400
+                                                       (format "transform/%d" transform-id)
+                                                       {:source {:type  "query"
+                                                                 :query (lib/native-query (mt/metadata-provider)
+                                                                                          "SELECT id, name FROM transforms_products")
+                                                                 :source-incremental-strategy {:type "checkpoint"
+                                                                                               :checkpoint-filter-field-id id-field-id}}
                                                         :target {:type "table-incremental"
                                                                  :schema schema
                                                                  :name table-name
                                                                  :target-incremental-strategy {:type "append"}}})]
-                    (is (some? (:id response))
-                        "Should accept column not in extracted metadata, allowing text input fallback")))))))))))
+                    (is (string? response))
+                    (is (re-find #"requires a table variable" response))))))))))))
 
 (deftest search-filters-transform-source-types-test
   (mt/with-premium-features #{}
@@ -1812,87 +1876,46 @@
               (is (= #{native-id mbql-id}
                      (search-transform-ids search-term))))))))))
 
-;;; -------------------------------------------------- Inspector API --------------------------------------------------
-
-(deftest inspect-lens-not-found-test
-  (mt/with-premium-features #{}
-    (testing "GET /api/transform/:id/inspect/:lens-id returns 404 for a nonexistent lens"
-      (mt/with-temp [:model/Transform {transform-id :id} {}]
-        (mt/with-data-analyst-role! (mt/user->id :lucky)
-          (mt/with-db-perm-for-group! (perms-group/all-users) (mt/id) :perms/transforms :yes
-            (is (= "Lens data not available"
-                   (:message (mt/user-http-request :lucky :get 404
-                                                   (format "transform/%d/inspect/no-such-lens" transform-id)))))))))))
-
-;;; -------------------------------------------------- Inspector Query API --------------------------------------------------
-
-(deftest inspect-query-execute-test
-  (mt/with-premium-features #{}
-    (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
-      (testing "POST /api/transform/:id/inspect/:lens-id/query executes a query with inspector context"
-        (mt/with-temp [:model/Transform {transform-id :id} {}]
-          (mt/with-data-analyst-role! (mt/user->id :lucky)
-            (mt/with-db-perm-for-group! (perms-group/all-users) (mt/id) :perms/transforms :yes
-              (let [mp     (mt/metadata-provider)
-                    query  (lib/aggregate (lib/query mp (lib.metadata/table mp (mt/id :orders))) (lib/count))
-                    result (mt/user-http-request :lucky :post 202
-                                                 (format "transform/%d/inspect/generic-summary/query" transform-id)
-                                                 {:query query})]
-                (testing "returns completed query results"
-                  (is (= "completed" (:status result)))
-                  (is (pos? (:row_count result)))
-                  (is (seq (get-in result [:data :rows]))))
-                (testing "context is set to transform-inspector"
-                  (is (= "transform-inspector" (:context result))))))))))))
-
-(deftest inspect-query-with-lens-params-test
-  (mt/with-premium-features #{}
-    (mt/test-drivers (mt/normal-drivers-with-feature :transforms/table)
-      (testing "POST /api/transform/:id/inspect/:lens-id/query passes lens_params through to query execution"
-        (mt/with-temp [:model/Transform {transform-id :id} {}]
-          (mt/with-data-analyst-role! (mt/user->id :lucky)
-            (mt/with-db-perm-for-group! (perms-group/all-users) (mt/id) :perms/transforms :yes
-              (let [mp     (mt/metadata-provider)
-                    query  (lib/aggregate (lib/query mp (lib.metadata/table mp (mt/id :orders))) (lib/count))
-                    result (mt/user-http-request :lucky :post 202
-                                                 (format "transform/%d/inspect/unmatched-rows/query" transform-id)
-                                                 {:query       query
-                                                  :lens_params {:join-index 0 :filter-col "status"}})]
-                (is (= "completed" (:status result)))
-                (is (= "transform-inspector" (:context result)))))))))))
-
-(deftest inspect-query-permissions-test
-  (mt/with-premium-features #{}
-    (testing "POST /api/transform/:id/inspect/:lens-id/query requires transforms permission"
-      (mt/with-temp [:model/Transform {transform-id :id} {}]
-        (let [mp (mt/metadata-provider)]
-          (testing "user without transform permission gets 403"
-            (mt/user-http-request :rasta :post 403
-                                  (format "transform/%d/inspect/generic-summary/query" transform-id)
-                                  {:query (lib/query mp (lib.metadata/table mp (mt/id :orders)))}))
-          (testing "data analysts with transform permission can access"
-            (mt/with-data-analyst-role! (mt/user->id :lucky)
-              (mt/with-db-perm-for-group! (perms-group/all-users) (mt/id) :perms/transforms :yes
-                (is (= "completed"
-                       (:status (mt/user-http-request :lucky :post 202
-                                                      (format "transform/%d/inspect/generic-summary/query" transform-id)
-                                                      {:query (lib/aggregate (lib/query mp (lib.metadata/table mp (mt/id :orders))) (lib/count))}))))))))))))
-
-(deftest inspect-query-not-found-test
-  (mt/with-premium-features #{}
-    (testing "POST /api/transform/:id/inspect/:lens-id/query returns 404 for non-existent transform"
-      (mt/with-data-analyst-role! (mt/user->id :lucky)
-        (mt/user-http-request :lucky :post 404
-                              "transform/999999/inspect/generic-summary/query"
-                              {:query (lib/query (mt/metadata-provider) (lib.metadata/table (mt/metadata-provider) (mt/id :orders)))})))))
-
-(deftest inspect-query-invalid-params-test
-  (mt/with-premium-features #{}
-    (testing "POST /api/transform/:id/inspect/:lens-id/query validates parameters"
-      (mt/with-temp [:model/Transform {transform-id :id} {}]
-        (mt/with-data-analyst-role! (mt/user->id :lucky)
-          (mt/with-db-perm-for-group! (perms-group/all-users) (mt/id) :perms/transforms :yes
-            (testing "missing query body returns 400"
-              (is (some? (:errors (mt/user-http-request :lucky :post 400
-                                                        (format "transform/%d/inspect/generic-summary/query" transform-id)
-                                                        {})))))))))))
+(deftest get-runs-sort-by-duration-test
+  (testing "GET /api/transform/run supports sort-column=duration"
+    (mt/with-premium-features #{}
+      (mt/with-temp [:model/Transform     {tid :id}        {}
+                     ;; 1s short run
+                     :model/TransformRun  {short-id :id}   {:transform_id tid
+                                                            :status :succeeded
+                                                            :start_time #t "2026-01-01T00:00:00Z"
+                                                            :end_time   #t "2026-01-01T00:00:01Z"
+                                                            :run_method "cron"}
+                     ;; 10s longer run
+                     :model/TransformRun  {long-id :id}    {:transform_id tid
+                                                            :status :succeeded
+                                                            :start_time #t "2026-01-01T00:00:00Z"
+                                                            :end_time   #t "2026-01-01T00:00:10Z"
+                                                            :run_method "cron"}
+                     ;; in-progress run (no end_time, no measurable duration)
+                     :model/TransformRun  {running-id :id} {:transform_id tid
+                                                            :status :started
+                                                            :start_time #t "2026-01-01T00:00:00Z"
+                                                            :end_time   nil
+                                                            :is_active true
+                                                            :run_method "cron"}]
+        (let [run-id?      #{short-id long-id running-id}
+              seed-runs    (fn [data] (filter (comp run-id? :id) data))]
+          (testing "desc — longest completed runs first; in-progress (null duration) sinks to the bottom"
+            (let [resp (mt/user-http-request :crowberto :get 200 "transform/run"
+                                             :transform-ids [tid]
+                                             :sort-column "duration"
+                                             :sort-direction "desc")
+                  ids  (map :id (seed-runs (:data resp)))]
+              (is (= [long-id short-id running-id] ids))))
+          (testing "asc — shortest completed runs first; in-progress run still last"
+            (let [resp (mt/user-http-request :crowberto :get 200 "transform/run"
+                                             :transform-ids [tid]
+                                             :sort-column "duration"
+                                             :sort-direction "asc")
+                  ids  (map :id (seed-runs (:data resp)))]
+              (is (= [short-id long-id running-id] ids))))
+          (testing "unknown sort-column is rejected with a 400"
+            (mt/user-http-request :crowberto :get 400 "transform/run"
+                                  :sort-column "bogus"
+                                  :sort-direction "asc")))))))

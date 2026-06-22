@@ -1,67 +1,14 @@
+import type { DimensionFilterValue } from "metabase/common/metrics-viewer";
 import type {
-  BooleanFilterParts,
-  CoordinateFilterParts,
-  DefaultFilterParts,
   DimensionMetadata,
-  ExcludeDateFilterParts,
   FilterClause,
   MetricDefinition,
-  NumberFilterParts,
-  RelativeDateFilterParts,
-  SpecificDateFilterParts,
-  StringFilterParts,
-  TimeFilterParts,
 } from "metabase-lib/metric";
 import * as LibMetric from "metabase-lib/metric";
 
-// ── Dimension filter value (serializable, dimension-free) ──
+export type { DimensionFilterValue } from "metabase/common/metrics-viewer";
 
-export type DimensionFilterValue =
-  | {
-      type: "string";
-      operator: StringFilterParts["operator"];
-      values: string[];
-      options: StringFilterParts["options"];
-    }
-  | {
-      type: "boolean";
-      operator: BooleanFilterParts["operator"];
-      values: boolean[];
-    }
-  | {
-      type: "number";
-      operator: NumberFilterParts["operator"];
-      values: NumberFilterParts["values"];
-    }
-  | {
-      type: "coordinate";
-      operator: CoordinateFilterParts["operator"];
-      values: CoordinateFilterParts["values"];
-    }
-  | {
-      type: "specific-date";
-      operator: SpecificDateFilterParts["operator"];
-      values: Date[];
-      hasTime: boolean;
-    }
-  | {
-      type: "relative-date";
-      unit: RelativeDateFilterParts["unit"];
-      value: number;
-      offsetUnit: RelativeDateFilterParts["offsetUnit"];
-      offsetValue: RelativeDateFilterParts["offsetValue"];
-      options: RelativeDateFilterParts["options"];
-    }
-  | {
-      type: "exclude-date";
-      operator: ExcludeDateFilterParts["operator"];
-      unit: ExcludeDateFilterParts["unit"];
-      values: number[];
-    }
-  | { type: "time"; operator: TimeFilterParts["operator"]; values: Date[] }
-  | { type: "default"; operator: DefaultFilterParts["operator"] };
-
-export type ParsedFilter = {
+type ParsedFilter = {
   dimension: DimensionMetadata;
   value: DimensionFilterValue;
 };
@@ -285,34 +232,5 @@ export function extractDefinitionFilters(
     result.push({ dimensionId: dimInfo.id, value: parsed.value });
   }
 
-  return result;
-}
-
-// ── Filter application ──
-
-function removeFiltersOnDimension(
-  def: MetricDefinition,
-  dimension: DimensionMetadata,
-): MetricDefinition {
-  const existingFilters = LibMetric.filters(def);
-
-  let result = def;
-  for (const filter of existingFilters) {
-    const parts = LibMetric.filterParts(def, filter);
-    if (parts && LibMetric.isSameSource(parts.dimension, dimension)) {
-      result = LibMetric.removeClause(result, filter);
-    }
-  }
-  return result;
-}
-
-export function applyDimensionFilter(
-  def: MetricDefinition,
-  dimension: DimensionMetadata,
-  filterValue: DimensionFilterValue,
-): MetricDefinition {
-  let result = removeFiltersOnDimension(def, dimension);
-  const filterClause = buildDimensionFilterClause(dimension, filterValue);
-  result = LibMetric.filter(result, filterClause);
   return result;
 }

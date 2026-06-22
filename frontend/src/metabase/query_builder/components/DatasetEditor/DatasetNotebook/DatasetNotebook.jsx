@@ -5,9 +5,9 @@ import { forwardRef } from "react";
 import { ResizableBox } from "react-resizable";
 
 import CS from "metabase/css/core/index.css";
-import { darken } from "metabase/lib/colors";
 import { Notebook } from "metabase/querying/notebook/components/Notebook";
 import { Box, Flex, rem } from "metabase/ui";
+import { darken } from "metabase/ui/colors";
 
 const propTypes = {
   question: PropTypes.object.isRequired,
@@ -45,7 +45,7 @@ const Handle = forwardRef(function Handle(props, ref) {
       <Box
         w="6.25rem"
         h="xs"
-        bg={darken("border", 0.03)}
+        bg={darken("border-neutral", 0.03)}
         style={{
           borderRadius: "xs",
         }}

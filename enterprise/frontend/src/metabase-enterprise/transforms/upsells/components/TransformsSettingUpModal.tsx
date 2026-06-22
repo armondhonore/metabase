@@ -15,8 +15,10 @@ import {
 } from "metabase/ui";
 import { hasPremiumFeature } from "metabase-enterprise/settings";
 
-interface TransformsSettingUpModalProps
-  extends Pick<ModalProps, "opened" | "onClose"> {
+interface TransformsSettingUpModalProps extends Pick<
+  ModalProps,
+  "opened" | "onClose"
+> {
   isPython?: boolean;
 }
 
@@ -50,7 +52,7 @@ export const TransformsSettingUpModal = ({
             bg="background-secondary"
             style={{ borderRadius: "50%" }}
           >
-            <Icon name="table2" size={48} c="brand" />
+            <Icon name="table2" size={48} c="core-brand" />
           </Flex>
 
           {isSettingUp && (

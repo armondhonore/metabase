@@ -6,7 +6,7 @@ import { ExternalLink } from "metabase/common/components/ExternalLink";
 import { useSetting } from "metabase/common/hooks";
 import { useToggle } from "metabase/common/hooks/use-toggle";
 import type { Plan } from "metabase/common/utils/plan";
-import { useDispatch } from "metabase/lib/redux";
+import { useDispatch } from "metabase/redux";
 import { addUndo } from "metabase/redux/undo";
 import {
   Box,
@@ -57,7 +57,6 @@ export const MigrationInProgress = ({
       addUndo({
         icon: "info",
         message: t`Migration to Metabase Cloud has been canceled.`,
-        undo: false,
       }),
     );
   };
@@ -75,7 +74,7 @@ export const MigrationInProgress = ({
             justify="center"
             align="center"
           >
-            <Icon name="cloud_filled" size="2.375rem" c="brand" />
+            <Icon name="cloud_filled" size="2.375rem" c="core-brand" />
           </Flex>
           <Box style={{ flex: "1 0 0" }}>
             <Text fw="bold">{t`Migrating to Metabase Cloud…`}</Text>
